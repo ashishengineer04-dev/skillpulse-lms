@@ -7,10 +7,11 @@ Stack: static `index.html` (Tailwind CDN, vanilla JS) + Node.js/Express API (`se
 
 | File | Purpose |
 |---|---|
-| `index.html` | Frontend. Signs in through the API and reads/writes live data. If the API is not reachable it falls back to a **demo mode** with built-in sample data (a banner says so; nothing is saved). |
+| `public/index.html` | Frontend. Signs in through the API and reads/writes live data. If the API is not reachable it falls back to a **demo mode** with built-in sample data (a banner says so; nothing is saved). |
 | `server.js` | REST API, JWT login, role-based access, monthly cron jobs. Also serves `index.html`. |
 | `schema.sql` | Creates all tables and loads seed data and demo users. |
 | `package.json` | Dependencies and npm scripts. |
+| `api/index.js`, `vercel.json` | Vercel entry point, routing and monthly cron schedule. |
 | `.env.example` | Template for your private settings. |
 
 ## Prerequisites
@@ -21,7 +22,7 @@ Stack: static `index.html` (Tailwind CDN, vanilla JS) + Node.js/Express API (`se
 
 ## Setup
 
-1. Put all files in one folder and open a terminal there.
+1. Keep the folder structure as delivered (`public/index.html`, `api/index.js`, ...) and open a terminal in the project folder.
 2. Install dependencies: `npm install`
 3. Create the database: `createdb -U postgres skillpulse`
    (or in `psql`: `CREATE DATABASE skillpulse;`)
@@ -55,7 +56,7 @@ Stack: static `index.html` (Tailwind CDN, vanilla JS) + Node.js/Express API (`se
 | Where | What to change |
 |---|---|
 | `schema.sql`, seed `INSERT INTO employees` / `users` | Replace the sample employees and the `@enterprise.com` addresses with real people. |
-| `schema.sql`, `crypt('ChangeMe@123', ...)` | Demo password. Change it here, or after setup (see "Changing a password"). |
+| `schema.sql`, `crypt('Ashish@123', ...)` | Demo password. Change it here, or after setup (see "Changing a password"). |
 | `schema.sql`, `INSERT INTO departments` and topics | Your real departments and master training topics. |
 | `server.js`, `cron.schedule(..., { timezone: 'Asia/Kolkata' })` | Your time zone if different. |
 | `server.js`, `cycle_label = 'H1 2026-27'` default | Current semi-annual cycle label. |
@@ -64,11 +65,11 @@ Stack: static `index.html` (Tailwind CDN, vanilla JS) + Node.js/Express API (`se
 
 ## Admin login
 
-Created by `schema.sql` (password for all three: `ChangeMe@123`):
+Created by `schema.sql` (password for all three: `Ashish@123`):
 
 | Role | Name | E-mail |
 |---|---|---|
-| Super Admin (HR / L&D Head) | Ananya Deshmukh | `ananya.d@enterprise.com` |
+| Super Admin -  QMS | Ashish Bhuskat | `ashish.engineer04@gmail.com` |
 | HOD - Engineering | Rajesh Sharma | `rajesh.s@enterprise.com` |
 | HOD - Operations | Priya Nair | `priya.n@enterprise.com` |
 
@@ -81,7 +82,7 @@ You can also call the API directly:
 ```bash
 curl -s -X POST http://localhost:3000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"ananya.d@enterprise.com","password":"ChangeMe@123"}'
+  -d '{"email":"ashish.engineer04@gmail.com","password":"Ashish@123"}'
 ```
 
 The response contains a `token`. Send it as `Authorization: Bearer <token>` on other calls, e.g.
@@ -91,7 +92,7 @@ The response contains a `token`. Send it as `Authorization: Bearer <token>` on o
 
 ```sql
 UPDATE users SET password_hash = crypt('NewStrongPassword', gen_salt('bf', 10))
-WHERE email = 'ananya.d@enterprise.com';
+WHERE email = 'ashish.engineer04@gmail.com';
 ```
 
 ## Features added in this version
@@ -146,6 +147,18 @@ All routes except login need a bearer token.
 - Document "Download" still produces a small placeholder text file; real file storage is not implemented.
 - The Backend & SQL Schema tab inside the app shows a shortened reference copy of the code. The shipped `server.js` and `schema.sql` are the source of truth.
 
+## Deploying to GitHub and Vercel
+
+1. **Database:** Vercel has no built-in PostgreSQL. Create a free hosted one (Neon, Supabase or Vercel Marketplace Postgres) and copy its connection string (it ends with `?sslmode=require`).
+2. **Before loading the schema, change the demo passwords.** In `schema.sql`, replace `Ashish@123` in the three `crypt(...)` lines with strong passwords. The deployed site is public, so the default login would otherwise work for anyone.
+3. Load the schema: `psql "YOUR_CONNECTION_STRING" -f schema.sql` (or paste `schema.sql` into the provider's SQL editor).
+4. Push the project to a **private** GitHub repository (`.gitignore` keeps `.env` out).
+5. On vercel.com: **Add New → Project**, import the repository, Framework Preset **Other**, leave build settings empty, then add these Environment Variables:
+   `DATABASE_URL`, `JWT_SECRET`, `CRON_SECRET`, `APP_URL` (your Vercel URL), and optionally `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`.
+6. Deploy, open the URL and sign in. Later `git push` runs redeploy automatically.
+
+How it works on Vercel: `public/` is served as static files, every `/api/*` call is handled by the Express app in `api/index.js`, and the two monthly jobs run through Vercel Cron (08:00 and 09:00 IST on the 1st, set in `vercel.json` as UTC). Vercel's free Hobby plan runs crons within the scheduled hour rather than the exact minute. Check the Vercel dashboard under **Settings → Cron Jobs**.
+
 ## Security checklist before going live
 
 - Strong, unique `JWT_SECRET`; keep `.env` out of version control (add it to `.gitignore`).
@@ -153,5 +166,3 @@ All routes except login need a bearer token.
 - Restrict `cors()` in `server.js` to your own domain.
 - Use a dedicated database user with limited rights instead of `postgres`.
 - Back up the database regularly; the audit log table is append-only by design.
-#   T r a n i n g - M o d u l e  
- 

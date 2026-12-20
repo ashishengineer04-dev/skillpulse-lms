@@ -1,0 +1,712 @@
+// SkillPulse LMS - Express API, JWT RBAC and node-cron jobs
+// Run:  npm install && cp .env.example .env (see bottom of file) && npm run db:init && npm start
+import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import cron from 'node-cron';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import nodemailer from 'nodemailer';
+import pg from 'pg';
+
+// Return DATE columns as 'YYYY-MM-DD' strings (avoids time-zone shifts in JSON).
+pg.types.setTypeParser(1082, (v) => v);
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+if (!process.env.JWT_SECRET) {
+  console.error('JWT_SECRET is not set. Add it to .env before starting.');
+  process.exit(1);
+}
+
+// Serverless functions open many short-lived instances, so keep each pool small on Vercel.
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: process.env.VERCEL ? 3 : 10 });
+const app = express();
+// The bundled index.html uses the Tailwind CDN and inline scripts, so CSP is relaxed for it.
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(cors());
+app.use(express.json({ limit: '1mb' }));
+
+// ---------- helpers ----------
+const MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+const FISCAL_MONTHS = ['APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC','JAN','FEB','MAR'];
+const CATEGORIES = ['Technical', 'Behavioral', 'General'];
+const STATUSES = ['Pending Approval', 'Approved for Annual Plan', 'Scheduled', 'Completed'];
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+const mailer = nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT || 587),
+  auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined
+});
+
+async function sendNotificationEmail({ to, subject, body }) {
+  if (!process.env.SMTP_HOST) {
+    console.log(`[mail:dry-run] to=${to} subject="${subject}"`);
+    return false;
+  }
+  await mailer.sendMail({ from: process.env.MAIL_FROM || 'lms@enterprise.com', to, subject, text: body });
+  return true;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const cleanText = (v) => String(v ?? '').trim().replace(/\s+/g, ' ');
+
+async function audit(actor, action, entity, details = {}) {
+  await pool.query(
+    'INSERT INTO audit_logs (actor_id, actor_label, action, entity_name, details) VALUES ($1,$2,$3,$4,$5)',
+    [actor?.id ?? null, actor ? `${actor.name} (${actor.role === 'SUPER_ADMIN' ? 'Super Admin' : 'HOD'})` : 'SYSTEM', action, entity, JSON.stringify(details)]
+  );
+}
+
+async function getInvertFlag() {
+  const { rows } = await pool.query("SELECT value FROM system_settings WHERE key='invert_competency_logic'");
+  return rows[0]?.value?.enabled === true;
+}
+
+// Mirrors evaluateCompetencyStatus() in index.html
+function evaluateCompetency(required, actual, inverted) {
+  if (!inverted) {
+    if (actual < required) return { label: 'Training Required', needsTraining: true };
+    if (actual === required) return { label: 'Training Not Required', needsTraining: false };
+    return { label: 'Exceeds Requirement', needsTraining: false };
+  }
+  return actual >= required
+    ? { label: 'Training Required (Inverted Rule)', needsTraining: true }
+    : { label: 'Training Not Required (Inverted Rule)', needsTraining: false };
+}
+
+const monthFromDate = (d) => FISCAL_MONTHS[(Number(String(d).slice(5, 7)) - 1 + 9) % 12];
+
+// ---------- auth + RBAC ----------
+function authenticate(allowedRoles = ['SUPER_ADMIN', 'HOD']) {
+  return (req, res, next) => {
+    const token = req.headers.authorization?.split(' ')[1];
+    if (!token) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (!allowedRoles.includes(decoded.role)) {
+        return res.status(403).json({ error: 'Forbidden: insufficient privileges' });
+      }
+      req.user = decoded; // { id, name, role, department_id }
+      next();
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired token' });
+    }
+  };
+}
+
+// Returns SQL fragment + params that scope a query to the caller's department.
+function deptScope(user, column, startIndex = 1) {
+  if (user.role === 'SUPER_ADMIN') return { sql: 'TRUE', params: [] };
+  return { sql: `${column} = $${startIndex}`, params: [user.department_id] };
+}
+
+async function loadProfile(userId) {
+  const { rows } = await pool.query(
+    `SELECT u.id, u.full_name AS name, u.role, u.department_id, d.name AS department, u.job_title
+       FROM users u LEFT JOIN departments d ON d.id = u.department_id WHERE u.id = $1`, [userId]);
+  return rows[0] ?? null;
+}
+
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+app.post('/api/auth/login', wrap(async (req, res) => {
+  const { email, password } = req.body ?? {};
+  if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
+  const { rows } = await pool.query('SELECT * FROM users WHERE lower(email) = lower($1)', [email]);
+  const u = rows[0];
+  if (!u || !(await bcrypt.compare(password, u.password_hash))) {
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
+  const payload = { id: u.id, name: u.full_name, role: u.role, department_id: u.department_id };
+  const token = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '8h' });
+  await audit(payload, 'LOGIN', u.email);
+  res.json({ token, user: await loadProfile(u.id) });
+}));
+
+app.get('/api/me', authenticate(), wrap(async (req, res) => {
+  const profile = await loadProfile(req.user.id);
+  if (!profile) return res.status(401).json({ error: 'User no longer exists' });
+  res.json(profile);
+}));
+
+// ---------- reference data ----------
+app.get('/api/departments', authenticate(), wrap(async (_req, res) => {
+  res.json((await pool.query('SELECT id, name FROM departments ORDER BY name')).rows);
+}));
+
+app.get('/api/employees', authenticate(), wrap(async (req, res) => {
+  const sc = deptScope(req.user, 'e.department_id');
+  const { rows } = await pool.query(
+    `SELECT e.id, e.employee_code, e.full_name, e.email, e.job_title, d.name AS department
+       FROM employees e JOIN departments d ON d.id = e.department_id
+      WHERE ${sc.sql} ORDER BY e.full_name`, sc.params);
+  res.json(rows);
+}));
+
+app.post('/api/employees', authenticate(), wrap(async (req, res) => {
+  const employee_code = cleanText(req.body?.employee_code).toUpperCase();
+  const full_name = cleanText(req.body?.full_name);
+  const email = cleanText(req.body?.email).toLowerCase();
+  const job_title = cleanText(req.body?.job_title) || null;
+  let department_id = Number(req.body?.department_id);
+  if (!employee_code || !full_name || !email) {
+    return res.status(400).json({ error: 'Employee No., name and e-mail are required' });
+  }
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid e-mail address' });
+  // An HOD can only add people to their own department.
+  if (req.user.role === 'HOD') department_id = req.user.department_id;
+  const dept = (await pool.query('SELECT id, name FROM departments WHERE id = $1', [department_id])).rows[0];
+  if (!dept) return res.status(400).json({ error: 'Select a valid department' });
+
+  // Duplicate checks across ALL employees (not only the caller's department).
+  const dup = (await pool.query(
+    `SELECT e.employee_code, e.full_name, e.email, d.name AS department,
+            (upper(e.employee_code) = $1) AS same_code,
+            (lower(e.full_name) = lower($2) AND e.department_id = $3) AS same_person,
+            (lower(e.email) = $4) AS same_email
+       FROM employees e JOIN departments d ON d.id = e.department_id
+      WHERE upper(e.employee_code) = $1
+         OR (lower(e.full_name) = lower($2) AND e.department_id = $3)
+         OR lower(e.email) = $4
+      LIMIT 1`, [employee_code, full_name, dept.id, email])).rows[0];
+  if (dup) {
+    const msg = dup.same_code ? `Employee No. ${dup.employee_code} already exists (${dup.full_name}, ${dup.department}).`
+      : dup.same_person ? `${dup.full_name} already exists in ${dup.department} (Employee No. ${dup.employee_code}).`
+      : `The e-mail ${dup.email} is already used by ${dup.full_name} (${dup.employee_code}).`;
+    return res.status(409).json({ error: msg });
+  }
+  let row;
+  try {
+    row = (await pool.query(
+      `INSERT INTO employees (employee_code, full_name, email, job_title, department_id)
+       VALUES ($1,$2,$3,$4,$5) RETURNING *`, [employee_code, full_name, email, job_title, dept.id])).rows[0];
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'This employee already exists.' });
+    throw err;
+  }
+  await audit(req.user, 'ADD_EMPLOYEE', `${full_name} (${employee_code})`, { department: dept.name, job_title });
+  res.status(201).json({ ...row, department: dept.name });
+}));
+
+app.get('/api/topics', authenticate(), wrap(async (_req, res) => {
+  res.json((await pool.query('SELECT * FROM master_training_topics WHERE is_active ORDER BY id')).rows);
+}));
+
+app.post('/api/topics', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const { title, category, duration_hours = 8 } = req.body ?? {};
+  if (!title || !CATEGORIES.includes(category)) return res.status(400).json({ error: 'title and valid category required' });
+  const { rows } = await pool.query(
+    `INSERT INTO master_training_topics (title, category, duration_hours) VALUES ($1,$2,$3)
+     ON CONFLICT (title) DO UPDATE SET is_active = TRUE, category = EXCLUDED.category, duration_hours = EXCLUDED.duration_hours
+     RETURNING *`,
+    [title, category, duration_hours]);
+  await audit(req.user, 'ADD_MASTER_TOPIC', title, { category, duration_hours });
+  res.status(201).json(rows[0]);
+}));
+
+// Soft delete so historical mappings keep their reference.
+app.delete('/api/topics/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const { rowCount } = await pool.query('UPDATE master_training_topics SET is_active = FALSE WHERE id = $1', [req.params.id]);
+  if (!rowCount) return res.status(404).json({ error: 'Topic not found' });
+  await audit(req.user, 'DELETE_MASTER_TOPIC', String(req.params.id));
+  res.status(204).end();
+}));
+
+// ---------- settings ----------
+app.get('/api/settings/invert-competency-logic', authenticate(), wrap(async (_req, res) => {
+  res.json({ enabled: await getInvertFlag() });
+}));
+
+app.put('/api/settings/invert-competency-logic', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const enabled = req.body?.enabled === true;
+  await pool.query(
+    `INSERT INTO system_settings (key, value) VALUES ('invert_competency_logic', $1)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [JSON.stringify({ enabled })]);
+  await audit(req.user, 'ADMIN_RULE_TOGGLE', 'Competency Logic Engine', { enabled });
+  res.json({ enabled });
+}));
+
+// ---------- competency mapping ----------
+app.get('/api/competencies', authenticate(), wrap(async (req, res) => {
+  const sc = deptScope(req.user, 'c.department_id');
+  const { rows } = await pool.query(
+    `SELECT c.*, e.full_name AS employee, e.employee_code, e.job_title, d.name AS department, t.title AS topic, t.category
+       FROM competency_mappings c
+       JOIN employees e ON e.id = c.employee_id
+       JOIN departments d ON d.id = c.department_id
+       JOIN master_training_topics t ON t.id = c.topic_id
+      WHERE ${sc.sql} ORDER BY c.updated_at DESC`, sc.params);
+  res.json(rows);
+}));
+
+app.post('/api/competencies', authenticate(), wrap(async (req, res) => {
+  const { employee_id, topic_id, required_score, actual_score, cycle_label = 'H1 2026-27' } = req.body ?? {};
+  const req_s = Number(required_score), act_s = Number(actual_score);
+  if (![req_s, act_s].every((n) => Number.isInteger(n) && n >= 1 && n <= 5)) {
+    return res.status(400).json({ error: 'Scores must be integers between 1 and 5' });
+  }
+
+  const emp = (await pool.query('SELECT * FROM employees WHERE id = $1', [employee_id])).rows[0];
+  if (!emp) return res.status(404).json({ error: 'Employee not found' });
+  // RBAC: an HOD may only assess people in their own department.
+  if (req.user.role === 'HOD' && emp.department_id !== req.user.department_id) {
+    return res.status(403).json({ error: 'You can only assess employees in your department' });
+  }
+  const topic = (await pool.query('SELECT * FROM master_training_topics WHERE id = $1 AND is_active', [topic_id])).rows[0];
+  if (!topic) return res.status(404).json({ error: 'Training topic not found' });
+
+  const exists = await pool.query(
+    'SELECT 1 FROM competency_mappings WHERE employee_id=$1 AND topic_id=$2 AND cycle_label=$3', [emp.id, topic.id, cycle_label]);
+  if (exists.rowCount) {
+    return res.status(409).json({ error: 'This employee is already mapped for this topic in this cycle. Only the Super Admin can modify existing scores.' });
+  }
+
+  const result = evaluateCompetency(req_s, act_s, await getInvertFlag());
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `INSERT INTO competency_mappings
+         (employee_id, department_id, topic_id, required_score, actual_score, evaluation_result, needs_training, cycle_label, assessed_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [emp.id, emp.department_id, topic.id, req_s, act_s, result.label, result.needsTraining, cycle_label, req.user.id]);
+    const mapping = rows[0];
+
+    let tni = null;
+    if (result.needsTraining) {
+      const dup = await client.query(
+        `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2 AND status <> 'Completed'`,
+        [emp.id, topic.id]);
+      if (!dup.rowCount) {
+        tni = (await client.query(
+          `INSERT INTO training_needs_and_plan (competency_id, employee_id, department_id, topic_id, category, cycle_label, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+          [mapping.id, emp.id, emp.department_id, topic.id, topic.category, cycle_label, req.user.id])).rows[0];
+      }
+    }
+    await client.query('COMMIT');
+    await audit(req.user, 'CREATE_COMPETENCY', `${emp.full_name} (${emp.employee_code})`,
+      { topic: topic.title, required: req_s, actual: act_s, result: result.label });
+    res.status(201).json({ mapping, autoTriggeredTNI: Boolean(tni), tni });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
+// Only the Super Admin may modify scores of an existing mapping.
+app.patch('/api/competencies/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+  const req_s = Number(req.body?.required_score), act_s = Number(req.body?.actual_score);
+  if (![req_s, act_s].every((n) => Number.isInteger(n) && n >= 1 && n <= 5)) {
+    return res.status(400).json({ error: 'Scores must be integers between 1 and 5' });
+  }
+  const cur = (await pool.query(
+    `SELECT c.*, e.full_name, e.employee_code, t.title AS topic_title, t.category
+       FROM competency_mappings c
+       JOIN employees e ON e.id = c.employee_id
+       JOIN master_training_topics t ON t.id = c.topic_id
+      WHERE c.id = $1`, [req.params.id])).rows[0];
+  if (!cur) return res.status(404).json({ error: 'Mapping not found' });
+
+  const result = evaluateCompetency(req_s, act_s, await getInvertFlag());
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const mapping = (await client.query(
+      `UPDATE competency_mappings SET required_score=$2, actual_score=$3, evaluation_result=$4,
+              needs_training=$5, assessed_by=$6, updated_at=NOW() WHERE id=$1 RETURNING *`,
+      [cur.id, req_s, act_s, result.label, result.needsTraining, req.user.id])).rows[0];
+    let tni = null;
+    if (result.needsTraining) {
+      const dup = await client.query(
+        `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2 AND status <> 'Completed'`,
+        [cur.employee_id, cur.topic_id]);
+      if (!dup.rowCount) {
+        tni = (await client.query(
+          `INSERT INTO training_needs_and_plan (competency_id, employee_id, department_id, topic_id, category, cycle_label, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+          [cur.id, cur.employee_id, cur.department_id, cur.topic_id, cur.category, cur.cycle_label, req.user.id])).rows[0];
+      }
+    }
+    await client.query('COMMIT');
+    await audit(req.user, 'UPDATE_COMPETENCY', `${cur.full_name} (${cur.employee_code})`, {
+      topic: cur.topic_title,
+      from: { required: cur.required_score, actual: cur.actual_score },
+      to: { required: req_s, actual: act_s }, result: result.label
+    });
+    res.json({ mapping, autoTriggeredTNI: Boolean(tni) });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
+// ---------- mail recipient lists (Super Admin) ----------
+async function parseMailList(body) {
+  const name = cleanText(body?.name);
+  if (!name || name.length > 120) return { error: 'List name is required (max 120 characters)' };
+  const ids = [...new Set((Array.isArray(body?.employee_ids) ? body.employee_ids : []).map(Number))].filter(Number.isInteger);
+  const extra = [...new Set((Array.isArray(body?.extra_emails) ? body.extra_emails : []).map((e) => cleanText(e).toLowerCase()).filter(Boolean))];
+  const bad = extra.find((e) => !EMAIL_RE.test(e));
+  if (bad) return { error: `"${bad}" is not a valid e-mail address` };
+  if (ids.length) {
+    const found = await pool.query('SELECT id FROM employees WHERE id = ANY($1::int[])', [ids]);
+    if (found.rowCount !== ids.length) return { error: 'One or more selected employees do not exist' };
+  }
+  if (!ids.length && !extra.length) return { error: 'Add at least one employee or e-mail address' };
+  return { name, ids, extra };
+}
+
+app.get('/api/mail-lists', authenticate(['SUPER_ADMIN']), wrap(async (_req, res) => {
+  res.json((await pool.query('SELECT id, name, employee_ids, extra_emails FROM mail_lists ORDER BY name')).rows);
+}));
+
+app.post('/api/mail-lists', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const v = await parseMailList(req.body);
+  if (v.error) return res.status(400).json({ error: v.error });
+  try {
+    const { rows } = await pool.query(
+      'INSERT INTO mail_lists (name, employee_ids, extra_emails, created_by) VALUES ($1,$2,$3,$4) RETURNING id, name, employee_ids, extra_emails',
+      [v.name, v.ids, v.extra, req.user.id]);
+    await audit(req.user, 'MAIL_LIST_CREATED', v.name, { employees: v.ids.length, extra: v.extra.length });
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'A recipient list with this name already exists' });
+    throw err;
+  }
+}));
+
+app.put('/api/mail-lists/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const v = await parseMailList(req.body);
+  if (v.error) return res.status(400).json({ error: v.error });
+  try {
+    const { rows } = await pool.query(
+      'UPDATE mail_lists SET name=$2, employee_ids=$3, extra_emails=$4 WHERE id=$1 RETURNING id, name, employee_ids, extra_emails',
+      [Number(req.params.id), v.name, v.ids, v.extra]);
+    if (!rows[0]) return res.status(404).json({ error: 'List not found' });
+    await audit(req.user, 'MAIL_LIST_UPDATED', v.name, { employees: v.ids.length, extra: v.extra.length });
+    res.json(rows[0]);
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'A recipient list with this name already exists' });
+    throw err;
+  }
+}));
+
+app.delete('/api/mail-lists/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const { rows } = await pool.query('DELETE FROM mail_lists WHERE id=$1 RETURNING name', [Number(req.params.id)]);
+  if (!rows[0]) return res.status(404).json({ error: 'List not found' });
+  await audit(req.user, 'MAIL_LIST_DELETED', rows[0].name);
+  res.status(204).end();
+}));
+
+// ---------- TNI / annual plan ----------
+app.get('/api/tni', authenticate(), wrap(async (req, res) => {
+  const sc = deptScope(req.user, 'p.department_id');
+  const { rows } = await pool.query(
+    `SELECT p.*, e.full_name AS employee, e.employee_code, d.name AS department, t.title AS topic
+       FROM training_needs_and_plan p
+       JOIN employees e ON e.id = p.employee_id
+       JOIN departments d ON d.id = p.department_id
+       JOIN master_training_topics t ON t.id = p.topic_id
+      WHERE ${sc.sql} ORDER BY p.scheduled_date NULLS LAST`, sc.params);
+  res.json(rows);
+}));
+
+app.post('/api/tni', authenticate(), wrap(async (req, res) => {
+  const { employee_id, topic_id, category, scheduled_date } = req.body ?? {};
+  const emp = (await pool.query('SELECT * FROM employees WHERE id = $1', [employee_id])).rows[0];
+  if (!emp) return res.status(404).json({ error: 'Employee not found' });
+  if (req.user.role === 'HOD' && emp.department_id !== req.user.department_id) {
+    return res.status(403).json({ error: 'You can only raise TNIs for your department' });
+  }
+  if (!CATEGORIES.includes(category)) return res.status(400).json({ error: 'Invalid category' });
+  const month = scheduled_date ? monthFromDate(scheduled_date) : null;
+  const { rows } = await pool.query(
+    `INSERT INTO training_needs_and_plan (employee_id, department_id, topic_id, category, fiscal_month, scheduled_date, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [emp.id, emp.department_id, topic_id, category, month, scheduled_date ?? null, req.user.id]);
+  await audit(req.user, 'TNI_CREATED', emp.full_name, { topic_id, category, month });
+  res.status(201).json(rows[0]);
+}));
+
+app.patch('/api/tni/:id', authenticate(), wrap(async (req, res) => {
+  const cur = (await pool.query('SELECT * FROM training_needs_and_plan WHERE id = $1', [req.params.id])).rows[0];
+  if (!cur) return res.status(404).json({ error: 'TNI not found' });
+  if (req.user.role === 'HOD' && cur.department_id !== req.user.department_id) {
+    return res.status(403).json({ error: 'Not your department' });
+  }
+  const b = req.body ?? {};
+  if (b.status !== undefined) {
+    if (!STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid status' });
+    if (b.status === 'Approved for Annual Plan' && b.status !== cur.status && req.user.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ error: 'Only the Super Admin can approve a TNI' });
+    }
+  }
+  const status = b.status ?? cur.status;
+  const date = b.scheduled_date || cur.scheduled_date;
+  const month = b.scheduled_date ? monthFromDate(b.scheduled_date) : (b.fiscal_month ?? cur.fiscal_month);
+  const completedAt = status === 'Completed' ? (cur.completed_at ?? new Date()) : null;
+
+  const { rows } = await pool.query(
+    `UPDATE training_needs_and_plan SET
+        status=$2::tni_status, scheduled_date=$3, fiscal_month=$4, session_time=$5, venue_or_link=$6,
+        faculty_type=$7, faculty_name=$8, faculty_org=$9, faculty_contact=$10, completed_at=$11,
+        attended = CASE WHEN $2::tni_status = 'Completed' THEN TRUE ELSE attended END
+      WHERE id=$1 RETURNING *`,
+    [cur.id, status, date, month, b.session_time ?? cur.session_time, b.venue_or_link ?? cur.venue_or_link,
+     b.faculty_type ?? cur.faculty_type, b.faculty_name ?? cur.faculty_name,
+     b.faculty_org ?? cur.faculty_org, b.faculty_contact ?? cur.faculty_contact, completedAt]);
+  await audit(req.user, 'UPDATE_SCHEDULE', cur.id, { status, month, faculty: rows[0].faculty_name });
+  res.json(rows[0]);
+}));
+
+app.post('/api/tni/:id/attendance', authenticate(), wrap(async (req, res) => {
+  const cur = (await pool.query('SELECT * FROM training_needs_and_plan WHERE id = $1', [req.params.id])).rows[0];
+  if (!cur) return res.status(404).json({ error: 'TNI not found' });
+  if (req.user.role === 'HOD' && cur.department_id !== req.user.department_id) {
+    return res.status(403).json({ error: 'Not your department' });
+  }
+  const attended = req.body?.attended === true;
+  const { rows } = await pool.query(
+    `UPDATE training_needs_and_plan SET attended=$2::boolean,
+            status = CASE WHEN $2::boolean THEN 'Completed'::tni_status ELSE 'Scheduled'::tni_status END,
+            completed_at = CASE WHEN $2::boolean THEN COALESCE(completed_at, NOW()) ELSE NULL END
+      WHERE id=$1 RETURNING *`, [cur.id, attended]);
+  await audit(req.user, 'MARK_ATTENDANCE', cur.id, { attended });
+  res.json(rows[0]);
+}));
+
+app.post('/api/tni/:id/kirkpatrick', authenticate(), wrap(async (req, res) => {
+  const l1 = Number(req.body?.l1_score), re = Number(req.body?.reassessment_score);
+  if (!(l1 >= 1 && l1 <= 5) || !Number.isInteger(re) || re < 1 || re > 5) {
+    return res.status(400).json({ error: 'l1_score must be 1-5 and reassessment_score an integer 1-5' });
+  }
+  const cur = (await pool.query('SELECT * FROM training_needs_and_plan WHERE id = $1', [req.params.id])).rows[0];
+  if (!cur) return res.status(404).json({ error: 'TNI not found' });
+  if (req.user.role === 'HOD' && cur.department_id !== req.user.department_id) {
+    return res.status(403).json({ error: 'Not your department' });
+  }
+  const { rows } = await pool.query(
+    `UPDATE training_needs_and_plan SET kirkpatrick_l1_score=$2, reassessment_3mo_score=$3, attended=TRUE,
+            status='Completed', completed_at=COALESCE(completed_at, NOW())
+      WHERE id=$1 RETURNING *`, [cur.id, l1, re]);
+  await audit(req.user, 'KIRKPATRICK_EVAL', cur.id, { l1, reassessment: re });
+  res.json(rows[0]);
+}));
+
+// ---------- dashboard / audit / documents ----------
+app.get('/api/dashboard', authenticate(), wrap(async (req, res) => {
+  const sc = deptScope(req.user, 'department_id');
+  const tni = (await pool.query(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE status='Completed')::int AS completed,
+            COUNT(*) FILTER (WHERE category='Technical')::int  AS technical,
+            COUNT(*) FILTER (WHERE category='Behavioral')::int AS behavioral,
+            COUNT(*) FILTER (WHERE category='General')::int    AS general,
+            ROUND(AVG(kirkpatrick_l1_score), 1) AS avg_l1
+       FROM training_needs_and_plan WHERE ${sc.sql}`, sc.params)).rows[0];
+  const gaps = (await pool.query(
+    `SELECT d.name AS department, COUNT(*)::int AS assessed,
+            COUNT(*) FILTER (WHERE c.needs_training)::int AS gaps
+       FROM competency_mappings c JOIN departments d ON d.id = c.department_id
+      WHERE ${sc.sql.replace('department_id', 'c.department_id')}
+      GROUP BY d.name ORDER BY d.name`, sc.params)).rows;
+  res.json({ tni, gaps });
+}));
+
+app.get('/api/audit-logs', authenticate(['SUPER_ADMIN']), wrap(async (_req, res) => {
+  res.json((await pool.query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 500')).rows);
+}));
+
+app.get('/api/documents', authenticate(), wrap(async (_req, res) => {
+  res.json((await pool.query(
+    `SELECT d.*, u.full_name AS uploaded_by_name FROM documents d
+       LEFT JOIN users u ON u.id = d.uploaded_by ORDER BY d.created_at DESC`)).rows);
+}));
+
+app.post('/api/documents', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const { title, category, summary } = req.body ?? {};
+  if (!title || !category) return res.status(400).json({ error: 'title and category required' });
+  const { rows } = await pool.query(
+    `INSERT INTO documents (title, category, file_name, file_size, summary, uploaded_by)
+     VALUES ($1,$2,$3,'950 KB',$4,$5) RETURNING *`,
+    [title, category, `${title.replace(/\s+/g, '_')}.pdf`, summary ?? '', req.user.id]);
+  await audit(req.user, 'UPLOAD_DOCUMENT', title, { category });
+  res.status(201).json(rows[0]);
+}));
+
+// ---------- cron jobs ----------
+const dedupeEmails = (arr) => {
+  const seen = new Set();
+  return arr.filter((x) => { const k = String(x).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+};
+
+async function listRecipientEmails(listIds) {
+  if (!listIds.length) return [];
+  const { rows } = await pool.query('SELECT employee_ids, extra_emails FROM mail_lists WHERE id = ANY($1::int[])', [listIds]);
+  const ids = [...new Set(rows.flatMap((r) => r.employee_ids))];
+  const emails = rows.flatMap((r) => r.extra_emails);
+  if (ids.length) {
+    const e = await pool.query('SELECT email FROM employees WHERE id = ANY($1::int[])', [ids]);
+    emails.push(...e.rows.map((r) => r.email));
+  }
+  return dedupeEmails(emails);
+}
+
+// A: 08:00 on the 1st of every month - invitations for sessions scheduled this month.
+// includeEmployees: mail each scheduled employee; listIds: also mail a schedule digest to those recipient lists.
+export async function runMonthlyInvitations({ includeEmployees = true, listIds = [] } = {}) {
+  const now = new Date();
+  const { rows } = await pool.query(
+    `SELECT p.*, e.email, e.full_name, t.title AS topic_title
+       FROM training_needs_and_plan p
+       JOIN employees e ON e.id = p.employee_id
+       JOIN master_training_topics t ON t.id = p.topic_id
+      WHERE p.status = 'Scheduled'
+        AND EXTRACT(MONTH FROM p.scheduled_date) = $1
+        AND EXTRACT(YEAR  FROM p.scheduled_date) = $2`,
+    [now.getMonth() + 1, now.getFullYear()]);
+  const recipients = [];
+  if (includeEmployees) {
+    for (const s of rows) {
+      try {
+        await sendNotificationEmail({
+          to: s.email,
+          subject: `Training Invitation: ${s.topic_title} (${String(s.scheduled_date).slice(0, 10)})`,
+          body: `Hello ${s.full_name},\n\nTopic: ${s.topic_title}\nDate: ${String(s.scheduled_date).slice(0, 10)}\nTime: ${s.session_time ?? 'TBD'}\nFaculty: ${s.faculty_name ?? 'TBD'} (${s.faculty_type})\nVenue / Link: ${s.venue_or_link ?? 'TBD'}`
+        });
+        recipients.push(s.email);
+      } catch (err) {
+        console.error('Invitation failed for', s.email, err.message);
+      }
+    }
+  }
+  const already = new Set(recipients.map((x) => x.toLowerCase()));
+  const digest = rows.length
+    ? rows.map((s) => `- ${String(s.scheduled_date).slice(0, 10)}: ${s.topic_title} (${s.full_name}), faculty ${s.faculty_name ?? 'TBD'}, ${s.venue_or_link ?? 'venue TBD'}`).join('\n')
+    : 'No sessions are scheduled this month.';
+  for (const to of await listRecipientEmails(listIds)) {
+    if (already.has(to.toLowerCase())) continue;
+    try {
+      await sendNotificationEmail({ to, subject: `Training schedule for ${MONTHS[now.getMonth()]} ${now.getFullYear()}`, body: `Sessions this month:\n${digest}` });
+      recipients.push(to);
+    } catch (err) {
+      console.error('Digest failed for', to, err.message);
+    }
+  }
+  await audit(null, 'CRON_MONTHLY_INVITES', MONTHS[now.getMonth()], { sent: recipients.length, lists: listIds.length });
+  return { sent: recipients.length, recipients, dry_run: !process.env.SMTP_HOST };
+}
+
+// B: 09:00 on the 1st of every month - Kirkpatrick form for trainings completed >= 3 months ago.
+export async function runThreeMonthEvaluations({ includeEmployees = true, listIds = [] } = {}) {
+  const { rows } = await pool.query(
+    `SELECT p.*, e.email, e.full_name, t.title AS topic_title
+       FROM training_needs_and_plan p
+       JOIN employees e ON e.id = p.employee_id
+       JOIN master_training_topics t ON t.id = p.topic_id
+      WHERE p.status = 'Completed' AND p.eval_3mo_notified = FALSE
+        AND p.completed_at <= NOW() - INTERVAL '3 months'`);
+  const base = process.env.APP_URL ?? 'http://localhost:3000';
+  const recipients = [];
+  if (includeEmployees) {
+    for (const item of rows) {
+      try {
+        await sendNotificationEmail({
+          to: item.email,
+          subject: `3-Month Training Effectiveness Evaluation: ${item.topic_title}`,
+          body: `Hello ${item.full_name},\n\nPlease complete your Kirkpatrick effectiveness evaluation:\n${base}/#/evaluate/${item.id}`
+        });
+        await pool.query('UPDATE training_needs_and_plan SET eval_3mo_notified = TRUE WHERE id = $1', [item.id]);
+        recipients.push(item.email);
+      } catch (err) {
+        console.error('Evaluation mail failed for', item.email, err.message);
+      }
+    }
+  }
+  const already = new Set(recipients.map((x) => x.toLowerCase()));
+  const digest = rows.length
+    ? rows.map((i) => `- ${i.full_name}: ${i.topic_title} (completed ${i.completed_at.toISOString().slice(0, 10)})`).join('\n')
+    : 'No 3-month evaluations are due.';
+  for (const to of await listRecipientEmails(listIds)) {
+    if (already.has(to.toLowerCase())) continue;
+    try {
+      await sendNotificationEmail({ to, subject: '3-month training effectiveness evaluations due', body: digest });
+      recipients.push(to);
+    } catch (err) {
+      console.error('Digest failed for', to, err.message);
+    }
+  }
+  await audit(null, 'CRON_3MONTH_EVAL', 'Kirkpatrick', { sent: recipients.length, lists: listIds.length });
+  return { sent: recipients.length, recipients, dry_run: !process.env.SMTP_HOST };
+}
+
+// In-process schedules only work on a long-running server. On Vercel the jobs are triggered by
+// Vercel Cron (see vercel.json) through the GET /api/cron/:job route below.
+if (!process.env.VERCEL) {
+  cron.schedule('0 8 1 * *', () => runMonthlyInvitations().catch(console.error), { timezone: 'Asia/Kolkata' });
+  cron.schedule('0 9 1 * *', () => runThreeMonthEvaluations().catch(console.error), { timezone: 'Asia/Kolkata' });
+}
+
+// Called by Vercel Cron, which sends "Authorization: Bearer <CRON_SECRET>".
+app.get('/api/cron/:job', wrap(async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || req.headers.authorization !== `Bearer ${secret}`) return res.status(401).json({ error: 'Unauthorized' });
+  if (req.params.job === 'monthly-invites') return res.json(await runMonthlyInvitations());
+  if (req.params.job === 'three-month-eval') return res.json(await runThreeMonthEvaluations());
+  res.status(404).json({ error: 'Unknown job' });
+}));
+
+app.post('/api/cron/:job', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const includeEmployees = req.body?.include_employees !== false;
+  const listIds = [...new Set((Array.isArray(req.body?.list_ids) ? req.body.list_ids : []).map(Number))].filter(Number.isInteger);
+  if (!includeEmployees && !listIds.length) {
+    return res.status(400).json({ error: 'Choose scheduled employees and/or at least one recipient list' });
+  }
+  if (req.params.job === 'monthly-invites') return res.json(await runMonthlyInvitations({ includeEmployees, listIds }));
+  if (req.params.job === 'three-month-eval') return res.json(await runThreeMonthEvaluations({ includeEmployees, listIds }));
+  res.status(404).json({ error: 'Unknown job' });
+}));
+
+// ---------- static frontend + errors ----------
+// Local run: serve only public/index.html (never the whole folder). On Vercel, public/ is served by the CDN.
+app.get('/', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+app.use((err, _req, res, _next) => {
+  console.error(err);
+  res.status(500).json({ error: 'Internal server error' });
+});
+
+// Vercel imports the app (api/index.js) instead of starting a listener.
+if (!process.env.VERCEL) {
+  const port = Number(process.env.PORT || 3000);
+  app.listen(port, () => console.log(`SkillPulse LMS listening on http://localhost:${port}`));
+}
+
+export default app;
+
+/* .env.example
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/skillpulse
+JWT_SECRET=replace-with-a-long-random-string
+PORT=3000
+APP_URL=http://localhost:3000
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+MAIL_FROM=lms@enterprise.com
+CRON_SECRET=another-long-random-string (needed on Vercel)
+*/

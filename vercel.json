@@ -1,0 +1,18 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/monthly-invites",
+      "schedule": "30 2 1 * *"
+    },
+    {
+      "path": "/api/cron/three-month-eval",
+      "schedule": "30 3 1 * *"
+    }
+  ]
+}

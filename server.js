@@ -17,9 +17,13 @@ pg.types.setTypeParser(1082, (v) => v);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-if (!process.env.JWT_SECRET) {
-  console.error('JWT_SECRET is not set. Add it to .env before starting.');
-  process.exit(1);
+const configProblems = [];
+if (!process.env.JWT_SECRET) configProblems.push('JWT_SECRET');
+if (!process.env.DATABASE_URL) configProblems.push('DATABASE_URL');
+if (configProblems.length) {
+  console.error(`Missing environment variable(s): ${configProblems.join(', ')}.`);
+  // Locally fail fast; on Vercel keep the function alive so the page can show a clear message.
+  if (!process.env.VERCEL) process.exit(1);
 }
 
 // Serverless functions open many short-lived instances, so keep each pool small on Vercel.
@@ -29,6 +33,14 @@ const app = express();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', (req, res, next) => {
+  if (configProblems.length && req.path !== '/health') {
+    return res.status(503).json({
+      error: `Server is not configured. Missing: ${configProblems.join(', ')}. Add them in Vercel > Settings > Environment Variables, then redeploy.`
+    });
+  }
+  next();
+});
 
 // ---------- helpers ----------
 const MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
@@ -683,7 +695,11 @@ app.post('/api/cron/:job', authenticate(['SUPER_ADMIN']), wrap(async (req, res) 
 
 // ---------- static frontend + errors ----------
 // Local run: serve only public/index.html (never the whole folder). On Vercel, public/ is served by the CDN.
-app.get('/', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'), (err) => {
+    if (err && !res.headersSent) res.status(404).send('public/index.html was not found in this deployment.');
+  });
+});
 
 app.use((err, _req, res, _next) => {
   console.error(err);

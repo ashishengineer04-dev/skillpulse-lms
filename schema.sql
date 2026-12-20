@@ -180,7 +180,7 @@ INSERT INTO employees (employee_code, full_name, email, job_title, department_id
 
 -- Demo logins. Password for all three is:  ChangeMe@123   (CHANGE IMMEDIATELY)
 INSERT INTO users (employee_code, full_name, email, password_hash, role, department_id, job_title) VALUES
-  ('U001', 'Ananya Deshmukh', 'ananya.d@enterprise.com',  crypt('ChangeMe@123', gen_salt('bf', 10)), 'SUPER_ADMIN', NULL,
+  ('U001', 'Ashish Bhuskat', 'ashish.engineer04@gmail.com',  crypt('ChangeMe@123', gen_salt('bf', 10)), 'SUPER_ADMIN', NULL,
      'VP - HR & L&D Head'),
   ('U002', 'Rajesh Sharma',   'rajesh.s@enterprise.com',  crypt('ChangeMe@123', gen_salt('bf', 10)), 'HOD',
      (SELECT id FROM departments WHERE name='Engineering'), 'Head of Engineering'),

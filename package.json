@@ -10,7 +10,7 @@
     "db:init": "psql \"$DATABASE_URL\" -f schema.sql"
   },
   "engines": {
-    "node": "20.x"
+    "node": "26.x"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

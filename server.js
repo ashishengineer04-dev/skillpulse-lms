@@ -27,7 +27,26 @@ if (configProblems.length) {
 }
 
 // Serverless functions open many short-lived instances, so keep each pool small on Vercel.
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: process.env.VERCEL ? 3 : 10 });
+const pool = new pg.Pool(poolConfig());
+
+// Hosted databases (Supabase, Neon, ...) require SSL. Their certificates often fail strict verification
+// in Node, so when the URL asks for SSL (or the host is a known provider) we encrypt but do not verify the chain.
+function poolConfig() {
+  const cfg = { max: process.env.VERCEL ? 3 : 10 };
+  let cs = process.env.DATABASE_URL;
+  if (!cs) return cfg;
+  try {
+    const u = new URL(cs);
+    const mode = u.searchParams.get('sslmode');
+    if ((mode && mode !== 'disable') || /supabase\.(co|com)|neon\.tech/i.test(u.hostname)) {
+      cfg.ssl = { rejectUnauthorized: false };
+    }
+    u.searchParams.delete('sslmode');
+    cs = u.toString();
+  } catch (e) { /* leave the string as is */ }
+  cfg.connectionString = cs;
+  return cfg;
+}
 const app = express();
 // The bundled index.html uses the Tailwind CDN and inline scripts, so CSP is relaxed for it.
 app.use(helmet({ contentSecurityPolicy: false }));
@@ -701,9 +720,26 @@ app.get('/', (_req, res) => {
   });
 });
 
+// Short, secret-free explanation of common database problems (the full error goes to the server log).
+function dbHint(err) {
+  const code = err.code || err.errors?.[0]?.code;
+  const msg = String(err.message || '');
+  if (code === '42P01') return 'Database tables are missing. Run schema.sql on this database.';
+  if (code === '28P01' || code === '28000') return 'Database login failed. Check the user name and password in DATABASE_URL.';
+  if (code === '3D000') return 'The database named in DATABASE_URL does not exist.';
+  if (['ENOTFOUND', 'ENETUNREACH', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN'].includes(code)) {
+    return 'Cannot reach the database. Check DATABASE_URL (for Supabase use the Session pooler address, not the Direct connection).';
+  }
+  if (/SSL|certificate/i.test(msg)) return 'SSL problem while connecting to the database. Check DATABASE_URL.';
+  if (/Tenant or user not found/i.test(msg)) return 'Database user not found. For the Supabase pooler the user must look like postgres.YOUR-PROJECT-REF.';
+  if (/password/i.test(msg) && /authentication/i.test(msg)) return 'Database password rejected. Check DATABASE_URL.';
+  return null;
+}
+
 app.use((err, _req, res, _next) => {
   console.error(err);
-  res.status(500).json({ error: 'Internal server error' });
+  const hint = dbHint(err);
+  res.status(500).json({ error: hint ? `Internal server error: ${hint}` : 'Internal server error' });
 });
 
 // Vercel imports the app (api/index.js) instead of starting a listener.

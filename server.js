@@ -150,7 +150,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true }));
 app.post('/api/auth/login', wrap(async (req, res) => {
   const { email, password } = req.body ?? {};
   if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
-  const { rows } = await pool.query('SELECT * FROM users WHERE lower(email) = lower($1)', [email]);
+  const { rows } = await pool.query('SELECT * FROM users WHERE lower(email) = lower($1) OR lower(employee_code) = lower($1)', [String(email).trim()]);
   const u = rows[0];
   if (!u || !(await bcrypt.compare(password, u.password_hash))) {
     return res.status(401).json({ error: 'Invalid credentials' });
@@ -168,6 +168,21 @@ app.get('/api/me', authenticate(), wrap(async (req, res) => {
 }));
 
 // ---------- reference data ----------
+app.post('/api/departments', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const name = cleanText(req.body?.name);
+  if (!name || name.length > 120) return res.status(400).json({ error: 'Department name is required (max 120 characters)' });
+  const dup = await pool.query('SELECT name FROM departments WHERE lower(name) = lower($1)', [name]);
+  if (dup.rowCount) return res.status(409).json({ error: `The department "${dup.rows[0].name}" already exists.` });
+  try {
+    const { rows } = await pool.query('INSERT INTO departments (name) VALUES ($1) RETURNING id, name', [name]);
+    await audit(req.user, 'ADD_DEPARTMENT', name);
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'This department already exists.' });
+    throw err;
+  }
+}));
+
 app.get('/api/departments', authenticate(), wrap(async (_req, res) => {
   res.json((await pool.query('SELECT id, name FROM departments ORDER BY name')).rows);
 }));
@@ -562,21 +577,65 @@ app.get('/api/audit-logs', authenticate(['SUPER_ADMIN']), wrap(async (_req, res)
   res.json((await pool.query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 500')).rows);
 }));
 
+// PDF files are stored in the database (serverless hosts such as Vercel have no permanent disk).
+// Adds the column on first use, so an existing database is upgraded without re-running schema.sql.
+let documentColumnReady;
+const ensureDocumentColumn = () => (documentColumnReady ??= pool
+  .query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_data BYTEA')
+  .catch((err) => { documentColumnReady = undefined; throw err; }));
+
+// 4 MB keeps uploads under Vercel's request size limit.
+const pdfBody = express.raw({ type: 'application/pdf', limit: '4mb' });
+const isPdf = (body) => Buffer.isBuffer(body) && body.subarray(0, 5).toString() === '%PDF-';
+const fileSize = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+const pdfName = (name, fallback) => (cleanText(name) || fallback).replace(/[\\/"]/g, '_').replace(/\.pdf$/i, '').slice(0, 190) + '.pdf';
+const DOC_COLUMNS = 'id, title, category, file_name, file_size, summary, uploaded_by, created_at';
+
 app.get('/api/documents', authenticate(), wrap(async (_req, res) => {
+  await ensureDocumentColumn();
   res.json((await pool.query(
-    `SELECT d.*, u.full_name AS uploaded_by_name FROM documents d
-       LEFT JOIN users u ON u.id = d.uploaded_by ORDER BY d.created_at DESC`)).rows);
+    `SELECT ${DOC_COLUMNS.replace(/(\w+)/g, 'd.$1')}, d.file_data IS NOT NULL AS has_file, u.full_name AS uploaded_by_name
+       FROM documents d LEFT JOIN users u ON u.id = d.uploaded_by ORDER BY d.created_at DESC`)).rows);
 }));
 
-app.post('/api/documents', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
-  const { title, category, summary } = req.body ?? {};
+app.post('/api/documents', authenticate(['SUPER_ADMIN']), pdfBody, wrap(async (req, res) => {
+  const title = cleanText(req.query.title), category = cleanText(req.query.category);
   if (!title || !category) return res.status(400).json({ error: 'title and category required' });
+  if (title.length > 200 || category.length > 80) return res.status(400).json({ error: 'Title or category is too long' });
+  if (!isPdf(req.body)) return res.status(400).json({ error: 'Only PDF files can be uploaded' });
+  await ensureDocumentColumn();
   const { rows } = await pool.query(
-    `INSERT INTO documents (title, category, file_name, file_size, summary, uploaded_by)
-     VALUES ($1,$2,$3,'950 KB',$4,$5) RETURNING *`,
-    [title, category, `${title.replace(/\s+/g, '_')}.pdf`, summary ?? '', req.user.id]);
+    `INSERT INTO documents (title, category, file_name, file_size, summary, uploaded_by, file_data)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${DOC_COLUMNS}`,
+    [title, category, pdfName(req.query.file_name, title), fileSize(req.body.length), String(req.query.summary ?? ''), req.user.id, req.body]);
   await audit(req.user, 'UPLOAD_DOCUMENT', title, { category });
   res.status(201).json(rows[0]);
+}));
+
+app.put('/api/documents/:id/file', authenticate(['SUPER_ADMIN']), pdfBody, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(404).json({ error: 'Document not found' });
+  if (!isPdf(req.body)) return res.status(400).json({ error: 'Only PDF files can be uploaded' });
+  await ensureDocumentColumn();
+  const { rows } = await pool.query(
+    'UPDATE documents SET file_data=$2, file_name=$3, file_size=$4 WHERE id=$1 RETURNING title',
+    [id, req.body, pdfName(req.query.file_name, 'document'), fileSize(req.body.length)]);
+  if (!rows[0]) return res.status(404).json({ error: 'Document not found' });
+  await audit(req.user, 'ATTACH_DOCUMENT_FILE', rows[0].title);
+  res.status(204).end();
+}));
+
+app.get('/api/documents/:id/file', authenticate(), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  await ensureDocumentColumn();
+  const doc = Number.isInteger(id)
+    ? (await pool.query('SELECT file_name, file_data FROM documents WHERE id=$1', [id])).rows[0]
+    : null;
+  if (!doc?.file_data) return res.status(404).json({ error: 'No PDF has been uploaded for this document' });
+  res.type('application/pdf');
+  res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(doc.file_name)}`);
+  res.set('Cache-Control', 'no-store');
+  res.send(doc.file_data);
 }));
 
 // ---------- cron jobs ----------
@@ -737,6 +796,7 @@ function dbHint(err) {
 }
 
 app.use((err, _req, res, _next) => {
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'The file is too large (maximum 4 MB).' });
   console.error(err);
   const hint = dbHint(err);
   res.status(500).json({ error: hint ? `Internal server error: ${hint}` : 'Internal server error' });

@@ -121,6 +121,7 @@ CREATE TABLE documents (
   file_name   VARCHAR(200) NOT NULL,
   file_size   VARCHAR(20),
   summary     TEXT,
+  file_data   BYTEA,               -- the uploaded PDF
   uploaded_by UUID REFERENCES users(id),
   created_at  TIMESTAMPTZ DEFAULT NOW()
 );
@@ -180,7 +181,7 @@ INSERT INTO employees (employee_code, full_name, email, job_title, department_id
 
 -- Demo logins. Password for all three is:  ChangeMe@123   (CHANGE IMMEDIATELY)
 INSERT INTO users (employee_code, full_name, email, password_hash, role, department_id, job_title) VALUES
-  ('U001', 'Ashish Bhuskat', 'ashish.engineer04@gmail.com',  crypt('ChangeMe@123', gen_salt('bf', 10)), 'SUPER_ADMIN', NULL,
+  ('U001', 'Admin', 'admin@administrator.com',  crypt('AshishAsb@123', gen_salt('bf', 10)), 'SUPER_ADMIN', NULL,
      'VP - HR & L&D Head'),
   ('U002', 'Rajesh Sharma',   'rajesh.s@enterprise.com',  crypt('ChangeMe@123', gen_salt('bf', 10)), 'HOD',
      (SELECT id FROM departments WHERE name='Engineering'), 'Head of Engineering'),

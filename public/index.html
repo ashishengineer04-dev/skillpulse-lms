@@ -24,7 +24,7 @@
 <body class="min-h-screen flex flex-col">
 
   <!-- Toast Notification Container -->
-  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
+  <div id="toast-container" class="fixed top-20 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
 
   <!-- Modal Overlay -->
   <div id="modal-overlay" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
@@ -40,7 +40,7 @@
   </div>
 
   <!-- Mode banner -->
-  <div id="mode-banner" class="hidden bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-medium text-center py-1.5 px-3 no-print"></div>
+  <div id="mode-banner" class="hidden relative z-[60] bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-medium text-center py-1.5 px-3 no-print"></div>
 
   <!-- Login Screen (API mode) -->
   <div id="login-screen" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-50 p-4">
@@ -51,8 +51,8 @@
         <p class="text-xs text-slate-500">Sign in to your account</p>
       </div>
       <div>
-        <label class="block text-xs font-semibold text-slate-700 mb-1">E-mail</label>
-        <input id="login-email" type="email" required autocomplete="username" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <label class="block text-xs font-semibold text-slate-700 mb-1">User name (e-mail or user ID)</label>
+        <input id="login-email" type="text" required autocomplete="username" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
       </div>
       <div>
         <label class="block text-xs font-semibold text-slate-700 mb-1">Password</label>
@@ -86,16 +86,12 @@
           </div>
         </div>
 
-        <!-- Role Switcher & User Controls -->
+        <!-- User Controls -->
         <div class="flex items-center gap-3">
-          <button id="logout-btn" onclick="logout()" class="hidden px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50">Sign Out</button>
-          <div id="role-switcher" class="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
-            <span class="text-xs font-medium text-slate-500 px-2 hidden sm:inline">Role:</span>
-            <select id="role-selector" onchange="switchRole(this.value)" class="text-xs font-semibold bg-white text-slate-800 rounded-md px-2.5 py-1.5 border border-slate-200 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="SUPER_ADMIN">Super Admin (HR / L&D Head)</option>
-              <option value="HOD_ENG">HOD - Engineering (Rajesh Sharma)</option>
-              <option value="HOD_OPS">HOD - Operations (Priya Nair)</option>
-            </select>
+          <div id="user-menu" class="flex items-center gap-1.5 sm:gap-2">
+            <div id="user-avatar" aria-hidden="true" class="w-8 h-8 shrink-0 rounded-full bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-bold flex items-center justify-center"></div>
+            <span id="header-user-name" class="max-w-[4rem] sm:max-w-[12rem] truncate text-sm font-semibold text-slate-800"></span>
+            <button id="logout-btn" type="button" onclick="logout()" class="hidden shrink-0 whitespace-nowrap px-2 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50">Log out</button>
           </div>
         </div>
       </div>
@@ -117,7 +113,7 @@
       <div class="p-3 mt-2 border-t border-slate-100">
         <div class="bg-slate-50 rounded-lg p-3 border border-slate-200/70">
           <p class="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Active Session</p>
-          <p id="active-user-name" class="text-sm font-semibold text-slate-800 mt-0.5">Ashish Bhuskat</p>
+          <p id="active-user-name" class="text-sm font-semibold text-slate-800 mt-0.5">Admin</p>
           <p id="active-user-dept" class="text-xs text-indigo-600 font-medium">All Departments (Global)</p>
         </div>
       </div>
@@ -139,79 +135,34 @@
     const FISCAL_MONTHS = ['APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC', 'JAN', 'FEB', 'MAR'];
 
     const state = {
-      apiMode: false,
+      apiMode: true,
       sort: {},
       regFilter: 'ALL',
       departmentList: [],
-      mailLists: [
-        { id: 'ML-1', name: 'Department Heads', employeeIds: [], extraEmails: ['rajesh.s@enterprise.com', 'priya.n@enterprise.com'] },
-        { id: 'ML-2', name: 'Engineering Team', employeeIds: ['EMP-101', 'EMP-102', 'EMP-103'], extraEmails: [] }
-      ],
+      mailLists: [],
       token: null,
-      currentRole: 'SUPER_ADMIN',
+      currentRole: 'API',
       activeTab: 'dashboard',
       invertCompetencyLogic: false, // Admin toggle for competency rule
       searchQuery: '',
       filterDept: 'ALL',
       filterStatus: 'ALL',
 
-      users: {
-        SUPER_ADMIN: { id: 'U001', name: 'Ashish Bhuskat', role: 'SUPER_ADMIN', dept: 'ALL', title: 'VP - HR & L&D Head' },
-        HOD_ENG: { id: 'U002', name: 'Rajesh Sharma', role: 'HOD', dept: 'Engineering', title: 'Head of Engineering' },
-        HOD_OPS: { id: 'U003', name: 'Priya Nair', role: 'HOD', dept: 'Operations', title: 'Head of Operations' }
-      },
+      users: {},
 
-      departments: ['Engineering', 'Operations', 'Quality Assurance', 'Human Resources', 'Sales & Marketing'],
+      departments: [],
 
-      employees: [
-        { id: 'EMP-101', name: 'Vikram Kulkarni', dept: 'Engineering', title: 'Senior Backend Developer', email: 'vikram.k@enterprise.com' },
-        { id: 'EMP-102', name: 'Sneha Patil', dept: 'Engineering', title: 'Cloud Architect', email: 'sneha.p@enterprise.com' },
-        { id: 'EMP-103', name: 'Rohan Joshi', dept: 'Engineering', title: 'Frontend Engineer', email: 'rohan.j@enterprise.com' },
-        { id: 'EMP-201', name: 'Amit Verma', dept: 'Operations', title: 'Supply Chain Lead', email: 'amit.v@enterprise.com' },
-        { id: 'EMP-202', name: 'Meera Iyer', dept: 'Operations', title: 'Logistics Coordinator', email: 'meera.i@enterprise.com' },
-        { id: 'EMP-301', name: 'Karan Malhotra', dept: 'Quality Assurance', title: 'ISO Lead Auditor', email: 'karan.m@enterprise.com' },
-        { id: 'EMP-401', name: 'Neha Gupta', dept: 'Sales & Marketing', title: 'Enterprise Account Manager', email: 'neha.g@enterprise.com' }
-      ],
+      employees: [],
 
-      masterTopics: [
-        { id: 'TOP-01', name: 'Cloud Native Microservices & Kubernetes', category: 'Technical', durationHrs: 16 },
-        { id: 'TOP-02', name: 'Six Sigma Green Belt & Lean Operations', category: 'Technical', durationHrs: 24 },
-        { id: 'TOP-03', name: 'Cross-Functional Leadership & Conflict Resolution', category: 'Behavioral', durationHrs: 8 },
-        { id: 'TOP-04', name: 'ISO 9001:2015 & Information Security Compliance', category: 'General', durationHrs: 6 },
-        { id: 'TOP-05', name: 'Advanced React & TypeScript Architecture', category: 'Technical', durationHrs: 12 },
-        { id: 'TOP-06', name: 'Executive Communication & Stakeholder Management', category: 'Behavioral', durationHrs: 8 }
-      ],
+      masterTopics: [],
 
-      competencyMappings: [
-        { id: 'CM-001', empId: 'EMP-101', empName: 'Vikram Kulkarni', dept: 'Engineering', title: 'Senior Backend Developer', topicId: 'TOP-01', topicName: 'Cloud Native Microservices & Kubernetes', category: 'Technical', requiredScore: 5, actualScore: 3, cycle: 'H1 2026-27', updatedAt: '2026-04-12' },
-        { id: 'CM-002', empId: 'EMP-102', empName: 'Sneha Patil', dept: 'Engineering', title: 'Cloud Architect', topicId: 'TOP-01', topicName: 'Cloud Native Microservices & Kubernetes', category: 'Technical', requiredScore: 5, actualScore: 5, cycle: 'H1 2026-27', updatedAt: '2026-04-14' },
-        { id: 'CM-003', empId: 'EMP-103', empName: 'Rohan Joshi', dept: 'Engineering', title: 'Frontend Engineer', topicId: 'TOP-05', topicName: 'Advanced React & TypeScript Architecture', category: 'Technical', requiredScore: 4, actualScore: 2, cycle: 'H1 2026-27', updatedAt: '2026-04-15' },
-        { id: 'CM-004', empId: 'EMP-201', empName: 'Amit Verma', dept: 'Operations', title: 'Supply Chain Lead', topicId: 'TOP-02', topicName: 'Six Sigma Green Belt & Lean Operations', category: 'Technical', requiredScore: 5, actualScore: 3, cycle: 'H1 2026-27', updatedAt: '2026-04-18' },
-        { id: 'CM-005', empId: 'EMP-202', empName: 'Meera Iyer', dept: 'Operations', title: 'Logistics Coordinator', topicId: 'TOP-03', topicName: 'Cross-Functional Leadership & Conflict Resolution', category: 'Behavioral', requiredScore: 4, actualScore: 3, cycle: 'H1 2026-27', updatedAt: '2026-04-20' },
-        { id: 'CM-006', empId: 'EMP-301', empName: 'Karan Malhotra', dept: 'Quality Assurance', title: 'ISO Lead Auditor', topicId: 'TOP-04', topicName: 'ISO 9001:2015 & Information Security Compliance', category: 'General', requiredScore: 5, actualScore: 4, cycle: 'H1 2026-27', updatedAt: '2026-04-21' }
-      ],
+      competencyMappings: [],
 
-      tniRecords: [
-        { id: 'TNI-101', empId: 'EMP-101', empName: 'Vikram Kulkarni', dept: 'Engineering', topicName: 'Cloud Native Microservices & Kubernetes', category: 'Technical', cycle: 'H1 2026-27', status: 'Completed', month: 'SEP', scheduledDate: '2026-09-15', time: '10:00 AM - 04:00 PM', venue: 'Zoom Room A / Lab 2', facultyType: 'External', facultyName: 'Dr. Arvind Menon', facultyOrg: 'CloudScale Academy', facultyContact: 'arvind@cloudscale.io', attended: true, feedbackScore: 4.8, eval3MonthSent: true, reassessmentScore: 5 },
-        { id: 'TNI-102', empId: 'EMP-103', empName: 'Rohan Joshi', dept: 'Engineering', topicName: 'Advanced React & TypeScript Architecture', category: 'Technical', cycle: 'H1 2026-27', status: 'Scheduled', month: 'DEC', scheduledDate: '2026-12-24', time: '09:30 AM - 01:30 PM', venue: 'Training Hall B', facultyType: 'Internal', facultyName: 'Sneha Patil (EMP-102)', facultyOrg: 'Internal Engineering', facultyContact: 'sneha.p@enterprise.com', attended: false, feedbackScore: null, eval3MonthSent: false, reassessmentScore: null },
-        { id: 'TNI-103', empId: 'EMP-201', empName: 'Amit Verma', dept: 'Operations', topicName: 'Six Sigma Green Belt & Lean Operations', category: 'Technical', cycle: 'H1 2026-27', status: 'Completed', month: 'AUG', scheduledDate: '2026-08-19', time: '10:00 AM - 05:00 PM', venue: 'Auditorium 1', facultyType: 'External', facultyName: 'Suresh Gokhale', facultyOrg: 'LeanEdge Consulting', facultyContact: '+91-98220-11450', attended: true, feedbackScore: 4.6, eval3MonthSent: true, reassessmentScore: 5 },
-        { id: 'TNI-104', empId: 'EMP-202', empName: 'Meera Iyer', dept: 'Operations', topicName: 'Cross-Functional Leadership & Conflict Resolution', category: 'Behavioral', cycle: 'H1 2026-27', status: 'Approved for Annual Plan', month: 'JAN', scheduledDate: '2027-01-18', time: '11:00 AM - 03:00 PM', venue: 'Conference Room 3', facultyType: 'Internal', facultyName: 'Ashish Bhuskat (U001)', facultyOrg: 'Corporate HR', facultyContact: 'ashish.engineer04@gmail.com', attended: false, feedbackScore: null, eval3MonthSent: false, reassessmentScore: null },
-        { id: 'TNI-105', empId: 'EMP-301', empName: 'Karan Malhotra', dept: 'Quality Assurance', topicName: 'ISO 9001:2015 & Information Security Compliance', category: 'General', cycle: 'H1 2026-27', status: 'Pending Approval', month: 'FEB', scheduledDate: '2027-02-10', time: '10:00 AM - 02:00 PM', venue: 'MS Teams Link', facultyType: 'External', facultyName: 'Kavita Deshpande', facultyOrg: 'TUV Compliance India', facultyContact: 'kavita@tuv-india.org', attended: false, feedbackScore: null, eval3MonthSent: false, reassessmentScore: null }
-      ],
+      tniRecords: [],
 
-      documents: [
-        { id: 'DOC-01', title: 'Corporate L&D Policy & Training SOP 2026-27', category: 'Training Policies', fileName: 'Corp_LD_Policy_2026.pdf', size: '1.4 MB', uploadedBy: 'Ashish Bhuskat', date: '2026-04-02', summary: 'Defines semi-annual competency cycles, TNI approval workflows, and ISO audit compliance criteria.' },
-        { id: 'DOC-02', title: 'Standard Competency Rating Matrix (1-5 Scale)', category: 'Competency Matrices', fileName: 'Competency_Matrix_v4.xlsx', size: '840 KB', uploadedBy: 'Ashish Bhuskat', date: '2026-04-05', summary: 'Rubric for HODs defining proficiency levels 1 (Novice) through 5 (Subject Matter Expert).' },
-        { id: 'DOC-03', title: 'Classroom & Virtual Training Attendance Sheet', category: 'Attendance Sheets', fileName: 'Training_Attendance_Template.pdf', size: '420 KB', uploadedBy: 'Ashish Bhuskat', date: '2026-05-10', summary: 'Sign-off sheet with employee ID, session timestamps, and faculty verification.' },
-        { id: 'DOC-04', title: 'Kirkpatrick Level 1-4 Training Effectiveness Form', category: 'Training Effective Evaluation Form', fileName: 'Kirkpatrick_Evaluation_Form.pdf', size: '615 KB', uploadedBy: 'Ashish Bhuskat', date: '2026-06-01', summary: '3-month post-training assessment evaluating on-the-job behavior change and KPI impact.' },
-        { id: 'DOC-05', title: 'Kubernetes & Microservices Participant Workbook', category: 'Study Material', fileName: 'K8s_Participant_Guide.pdf', size: '3.2 MB', uploadedBy: 'Ashish Bhuskat', date: '2026-08-28', summary: 'Reference architecture, lab exercises, and deployment checklists.' }
-      ],
+      documents: [],
 
-      auditLogs: [
-        { id: 'AUD-901', timestamp: '2026-12-20 11:15 AM', user: 'Ashish Bhuskat (Super Admin)', action: 'SYSTEM_INIT', target: 'FY 2026-27 Training Calendar', details: 'Verified 1st-of-month cron job & 3-month Kirkpatrick evaluation triggers.' },
-        { id: 'AUD-902', timestamp: '2026-12-18 04:40 PM', user: 'Rajesh Sharma (HOD - Engineering)', action: 'UPDATE_COMPETENCY', target: 'Rohan Joshi (EMP-103)', details: 'Mapped Advanced React & TypeScript: Required=4, Actual=2 -> Training Required.' },
-        { id: 'AUD-903', timestamp: '2026-12-15 02:10 PM', user: 'Priya Nair (HOD - Operations)', action: 'TNI_SUBMIT', target: 'Meera Iyer (EMP-202)', details: 'Submitted Behavioral TNI for Cross-Functional Leadership (JAN 2027).' }
-      ]
+      auditLogs: []
     };
 
     // =========================================================================
@@ -319,6 +270,8 @@
     function openModal(title, htmlContent) {
       document.getElementById('modal-title').textContent = title;
       document.getElementById('modal-body').innerHTML = htmlContent;
+      const box = document.getElementById('modal-box');
+      box.classList.add('max-w-2xl'); box.classList.remove('max-w-6xl');
       const overlay = document.getElementById('modal-overlay');
       overlay.classList.remove('hidden');
       overlay.classList.add('flex');
@@ -375,6 +328,7 @@
     function renderNavigation() {
       const user = getCurrentUser();
       document.getElementById('active-user-name').textContent = user.name;
+      renderUserMenu(user);
       document.getElementById('active-user-dept').textContent = user.dept === 'ALL' ? 'All Departments (Super Admin)' : `Department: ${user.dept}`;
 
       const allowedTabs = NAV_ITEMS.filter(item => item.roles.includes(user.role));
@@ -395,16 +349,14 @@
       }).join('');
     }
 
-    function switchRole(roleKey) {
-      if (state.apiMode) return;
-      state.currentRole = roleKey;
-      state.searchQuery = '';
-      state.filterDept = 'ALL';
-      state.filterStatus = 'ALL';
-      renderNavigation();
-      renderApp();
-      const user = getCurrentUser();
-      showToast('Role Switched', `Logged in as ${user.name} (${user.title})`, 'info');
+    // Header user area: initials avatar + name (the Log out button is toggled on sign-in/out)
+    function renderUserMenu(user) {
+      const words = String(user.name || '').trim().split(/\s+/).filter(Boolean);
+      const initials = words.length > 1 ? words[0][0] + words[words.length - 1][0] : (words[0] || '?').slice(0, 2);
+      document.getElementById('user-avatar').textContent = initials.toUpperCase();
+      const name = document.getElementById('header-user-name');
+      name.textContent = user.name;
+      name.title = user.name;
     }
 
     function switchTab(tabId) {
@@ -1033,7 +985,7 @@
           <p class="text-xs text-slate-500">Conducted on <strong>${r.scheduledDate}</strong> • Faculty: <strong>${esc(r.facultyName)}</strong> (${esc(r.facultyOrg)})</p>
           <div class="pt-6 flex justify-between items-end text-xs text-slate-600 px-4">
             <div class="text-left">
-              <p class="font-bold text-slate-800">Ashish Bhuskat</p>
+              <p class="font-bold text-slate-800">Admin</p>
               <p class="text-[11px]">VP - HR & L&D Head</p>
             </div>
             <div class="text-right">
@@ -1078,9 +1030,10 @@
                 <h3 class="text-base font-bold text-slate-900 mt-3">${esc(doc.title)}</h3>
                 <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">${esc(doc.summary)}</p>
               </div>
-              <div class="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
+              <div class="mt-5 pt-3 border-t border-slate-100 flex flex-col gap-2">
                 <span class="text-[11px] text-slate-400">Updated ${doc.date}</span>
-                <div class="flex gap-2">
+                <div class="flex justify-end gap-2 whitespace-nowrap">
+                  ${isAdmin ? `<label class="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer">${doc.hasFile ? 'Replace PDF' : 'Attach PDF'}<input type="file" accept="application/pdf,.pdf" class="sr-only" onchange="attachPdf('${doc.id}', this)" /></label>` : ''}
                   <button onclick="previewDocument('${doc.id}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">Preview</button>
                   <button onclick="downloadDocument('${doc.id}')" class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold">Download</button>
                 </div>
@@ -1091,48 +1044,82 @@
       `;
     }
 
-    function previewDocument(docId) {
-      const doc = state.documents.find(d => d.id === docId);
-      if (!doc) return;
-      openModal(`Document Preview: ${esc(doc.fileName)}`, `
-        <div class="space-y-4">
-          <div class="p-4 bg-slate-50 rounded-lg border border-slate-200 space-y-2 text-sm">
-            <p><strong>Document Title:</strong> ${esc(doc.title)}</p>
-            <p><strong>Category:</strong> ${esc(doc.category)}</p>
-            <p><strong>Uploaded By:</strong> ${esc(doc.uploadedBy)} on ${doc.date}</p>
-            <hr class="border-slate-200 my-2"/>
-            <p class="text-slate-700 leading-relaxed">${esc(doc.summary)}</p>
-            <div class="p-3 bg-white border border-slate-200 rounded text-xs font-mono text-slate-600 mt-3">
-              [ISO-9001 CONTROLLED TEMPLATE PREVIEW]<br/>
-              Organization: SkillPulse Enterprise Learning & Development<br/>
-              Cycle: Fiscal Year 2026–2027 (APR–MAR)<br/>
-              Verified Digital Sign-Off Enabled.
-            </div>
-          </div>
-          <div class="flex justify-end gap-2">
-            <button onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm">Close</button>
-            <button onclick="downloadDocument('${doc.id}')" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">Download File</button>
-          </div>
-        </div>
-      `);
+    const MAX_PDF_MB = 4;
+
+    function checkPdf(file) {
+      if (!file) return 'Choose a PDF file.';
+      if (!/\.pdf$/i.test(file.name)) return 'Only PDF files can be uploaded.';
+      if (file.size > MAX_PDF_MB * 1024 * 1024) return `The file is larger than ${MAX_PDF_MB} MB.`;
+      return null;
     }
 
-    function downloadDocument(docId) {
-      const doc = state.documents.find(d => d.id === docId);
+    async function sendPdf(method, path, file) {
+      const res = await fetch(API_BASE + path, { method, headers: { 'Content-Type': 'application/pdf', Authorization: 'Bearer ' + state.token }, body: file });
+      if (res.status === 401) { logout(); throw new Error('Session expired. Please sign in again.'); }
+      if (!res.ok) { const data = await res.json().catch(() => null); throw new Error((data && data.error) || `Upload failed (${res.status})`); }
+    }
+
+    async function fetchPdf(docId) {
+      const res = await fetch(`${API_BASE}/api/documents/${docId}/file`, { headers: { Authorization: 'Bearer ' + state.token } });
+      if (res.status === 401) { logout(); throw new Error('Session expired. Please sign in again.'); }
+      if (!res.ok) { const data = await res.json().catch(() => null); throw new Error((data && data.error) || `Could not open the file (${res.status})`); }
+      return URL.createObjectURL(await res.blob());
+    }
+
+    let previewUrl = null;
+
+    async function previewDocument(docId) {
+      const doc = state.documents.find(d => String(d.id) === String(docId));
       if (!doc) return;
-      const blob = new Blob([`SkillPulse LMS Controlled Document\nTitle: ${esc(doc.title)}\nCategory: ${esc(doc.category)}\nSummary: ${esc(doc.summary)}\nCopyRight@Training Module – 2027 by Ashish Bhuskat`], { type: 'text/plain' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = doc.fileName.replace(/\.(pdf|xlsx)$/, '.txt');
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast('File Downloaded', `Downloaded ${esc(doc.title)}.`, 'success');
+      if (!doc.hasFile) return showToast('No File Attached', 'No PDF has been uploaded for this document yet.', 'warning');
+      try {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = await fetchPdf(doc.id);
+        openModal(`Preview: ${doc.fileName}`, `
+          <div class="space-y-3">
+            <iframe src="${previewUrl}" title="PDF preview" class="w-full h-[65vh] border border-slate-200 rounded-lg"></iframe>
+            <div class="flex flex-wrap justify-end gap-2">
+              <a href="${previewUrl}" target="_blank" rel="noopener" class="px-4 py-2 border border-slate-300 rounded-lg text-sm">Open in new tab</a>
+              <button type="button" onclick="downloadDocument('${doc.id}')" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">Download</button>
+              <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm">Close</button>
+            </div>
+          </div>
+        `);
+        const box = document.getElementById('modal-box');
+        box.classList.remove('max-w-2xl'); box.classList.add('max-w-6xl');
+      } catch (ex) { apiFail('Could not preview document', ex); }
+    }
+
+    async function downloadDocument(docId) {
+      const doc = state.documents.find(d => String(d.id) === String(docId));
+      if (!doc) return;
+      if (!doc.hasFile) return showToast('No File Attached', 'No PDF has been uploaded for this document yet.', 'warning');
+      try {
+        const url = await fetchPdf(doc.id);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = doc.fileName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (ex) { apiFail('Could not download document', ex); }
+    }
+
+    // Super Admin: add (or replace) the PDF of a document that is already in the list
+    async function attachPdf(docId, input) {
+      const file = input.files[0];
+      input.value = '';
+      const problem = checkPdf(file);
+      if (problem) return showToast('Not Uploaded', problem, 'warning');
+      try {
+        await sendPdf('PUT', `/api/documents/${docId}/file?file_name=${encodeURIComponent(file.name)}`, file);
+        await refreshAndRender();
+        showToast('PDF Attached', 'The file can now be previewed.', 'success');
+      } catch (ex) { apiFail('Could not upload document', ex); }
     }
 
     function openUploadDocModal() {
       openModal('Upload Supporting Document (Super Admin)', `
-        <form onsubmit="submitNewDoc(event)" class="space-y-4">
+        <form onsubmit="apiSubmitDoc(event)" class="space-y-4">
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1">Document Title *</label>
             <input id="doc-title" type="text" required placeholder="e.g., Q3 Technical Assessment Rubric" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
@@ -1152,6 +1139,10 @@
             <label class="block text-xs font-semibold text-slate-700 mb-1">Description / Summary *</label>
             <textarea id="doc-sum" rows="3" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" placeholder="Brief purpose of this document..."></textarea>
           </div>
+          <div>
+            <label for="doc-file" class="block text-xs font-semibold text-slate-700 mb-1">PDF File * (up to 4 MB)</label>
+            <input id="doc-file" type="file" required accept="application/pdf,.pdf" class="w-full text-sm border border-slate-300 rounded-lg p-2" />
+          </div>
           <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
             <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm">Cancel</button>
             <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">Publish to Repository</button>
@@ -1160,28 +1151,6 @@
       `);
     }
 
-    function submitNewDoc(e) {
-      if (state.apiMode) return apiSubmitDoc(e);
-      e.preventDefault();
-      const title = document.getElementById('doc-title').value;
-      const category = document.getElementById('doc-cat').value;
-      const summary = document.getElementById('doc-sum').value;
-
-      state.documents.unshift({
-        id: nextId('DOC'),
-        title,
-        category,
-        fileName: title.replace(/\s+/g, '_') + '.pdf',
-        size: '950 KB',
-        uploadedBy: getCurrentUser().name,
-        date: todayISO(),
-        summary
-      });
-      logAudit('UPLOAD_DOCUMENT', title, `Published under ${category}`);
-      showToast('Document Uploaded', `${title} is now available in Downloads.`, 'success');
-      closeModal();
-      renderApp();
-    }
 
     // =========================================================================
     // 10. SUPER ADMIN SETTINGS, MASTER TOPICS & ISO AUDIT LOGS
@@ -1666,17 +1635,18 @@ app.listen(process.env.PORT || 3000);
       });
 
       return `
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex flex-col gap-3">
           <div>
-            <h1 class="text-2xl font-bold text-slate-900">Competency Mapping (6-Month Cycle)</h1>
+            <h1 class="text-lg font-bold text-slate-900">Competency Mapping (6-Month Cycle)</h1>
             <p class="text-sm text-slate-500 mt-0.5">
               Active Rule: <code class="bg-slate-100 px-1.5 py-0.5 rounded text-xs font-semibold text-indigo-700">${!state.invertCompetencyLogic ? 'Actual == Required → Training Not Required | Actual &lt; Required → Training Required' : 'INVERTED LOGIC ACTIVE (Admin Override)'}</code>
             </p>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <button onclick="exportCompetencyCSV()" class="px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50">Export Excel</button>
-            <button onclick="openNewEmployeeModal()" class="px-4 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Employee</button>
-            <button onclick="openNewCompetencyModal()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 shadow-sm">+ Map Competency</button>
+          <div class="flex flex-nowrap gap-2 overflow-x-auto pb-1">
+            <button type="button" onclick="exportCompetencyCSV()" class="shrink-0 whitespace-nowrap px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50">Export Excel</button>
+            ${isAdmin ? `<button type="button" onclick="openNewDepartmentModal()" class="shrink-0 whitespace-nowrap px-4 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Department</button>` : ''}
+            <button type="button" onclick="openNewEmployeeModal()" class="shrink-0 whitespace-nowrap px-4 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Employee</button>
+            <button type="button" onclick="openNewCompetencyModal()" class="shrink-0 whitespace-nowrap px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 shadow-sm">+ Map Competency</button>
           </div>
         </div>
 
@@ -1747,72 +1717,149 @@ app.listen(process.env.PORT || 3000);
       return null;
     }
 
-    function openNewEmployeeModal() {
-      const user = getCurrentUser();
-      const depts = user.role === 'SUPER_ADMIN' ? state.departments : [user.dept];
-      openModal('Add New Employee', `
-        <form onsubmit="submitNewEmployee(event)" class="space-y-4">
-          <p class="text-xs text-slate-500">An employee is rejected if the Employee No. already exists, or the same name already exists in that department, or the e-mail is already in use.</p>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Employee No. *</label>
-              <input id="ne-no" type="text" required maxlength="30" placeholder="e.g., EMP-104" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
-              <input id="ne-name" type="text" required maxlength="150" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Department *</label>
-              <select id="ne-dept" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-                ${depts.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}
-              </select>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Designation *</label>
-              <input id="ne-title" type="text" required maxlength="120" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-            </div>
+    function openNewDepartmentModal() {
+      if (getCurrentUser().role !== 'SUPER_ADMIN') { showToast('Not Permitted', 'Only the Super Admin can add departments.', 'warning'); return; }
+      openModal('Add New Department (Super Admin)', `
+        <form onsubmit="submitNewDepartment(event)" class="space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Department Name *</label>
+            <input id="nd-name" type="text" required maxlength="120" placeholder="e.g., Finance & Accounts" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">E-mail *</label>
-            <input id="ne-email" type="email" required maxlength="180" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            <p class="text-xs font-semibold text-slate-700 mb-1">Existing departments (${state.departments.length})</p>
+            <div class="flex flex-wrap gap-1.5">${state.departments.map(d => `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-xs font-medium">${esc(d)}</span>`).join('')}</div>
           </div>
-          <p id="ne-error" class="hidden text-xs font-medium text-rose-600"></p>
+          <p id="nd-error" class="hidden text-xs font-medium text-rose-600"></p>
           <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
             <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700">Cancel</button>
-            <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Save Employee</button>
+            <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Add Department</button>
           </div>
         </form>
       `);
     }
 
-    async function submitNewEmployee(e) {
+    async function submitNewDepartment(e) {
       e.preventDefault();
-      const f = {
-        empNo: document.getElementById('ne-no').value.trim().toUpperCase(),
-        name: document.getElementById('ne-name').value.trim().replace(/\s+/g, ' '),
-        dept: document.getElementById('ne-dept').value,
-        title: document.getElementById('ne-title').value.trim(),
-        email: document.getElementById('ne-email').value.trim().toLowerCase()
-      };
-      const err = document.getElementById('ne-error');
+      if (getCurrentUser().role !== 'SUPER_ADMIN') return;
+      const err = document.getElementById('nd-error');
       const fail = msg => { err.textContent = msg; err.classList.remove('hidden'); };
-      const dup = findDuplicateEmployee(f);
-      if (dup) return fail(dup);
+      const name = document.getElementById('nd-name').value.trim().replace(/\s+/g, ' ');
+      if (!name) return fail('Enter a department name.');
+      const dup = state.departments.find(d => d.toLowerCase() === name.toLowerCase());
+      if (dup) return fail(`The department "${dup}" already exists.`);
       try {
         if (state.apiMode) {
-          const d = state.departmentList.find(x => x.name === f.dept);
-          await api('POST', '/api/employees', { employee_code: f.empNo, full_name: f.name, email: f.email, job_title: f.title, department_id: d ? d.id : null });
+          await api('POST', '/api/departments', { name });
           closeModal();
           await refreshAndRender();
         } else {
-          state.employees.push({ id: f.empNo, name: f.name, dept: f.dept, title: f.title, email: f.email });
-          logAudit('ADD_EMPLOYEE', `${f.name} (${f.empNo})`, `Department=${f.dept}, Designation=${f.title}`);
+          state.departments.push(name);
+          logAudit('ADD_DEPARTMENT', name, 'Department created');
           closeModal();
           renderApp();
         }
-        showToast('Employee Added', `${f.name} (${f.empNo}) can now be mapped for competencies.`, 'success');
+        showToast('Department Added', `${name} can now be selected when adding employees.`, 'success');
       } catch (ex) { fail(ex.message); }
+    }
+
+    const EMP_ROWS = 10;
+    const EMP_INPUT = 'w-full px-2 py-1.5 border border-slate-300 rounded-md text-sm';
+
+    function employeeRowHtml() {
+      const user = getCurrentUser();
+      const depts = user.role === 'SUPER_ADMIN' ? state.departments : [user.dept];
+      const options = (depts.length > 1 ? '<option value="">Select…</option>' : '') +
+        depts.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+      return `
+        <tr class="emp-row align-top">
+          <td class="p-1"><input aria-label="Employee No." data-f="empNo" maxlength="30" class="${EMP_INPUT}" /></td>
+          <td class="p-1"><input aria-label="Full Name" data-f="name" maxlength="150" class="${EMP_INPUT}" /></td>
+          <td class="p-1"><select aria-label="Department" data-f="dept" class="${EMP_INPUT} bg-white">${options}</select></td>
+          <td class="p-1"><input aria-label="Designation" data-f="title" maxlength="120" class="${EMP_INPUT}" /></td>
+          <td class="p-1"><input aria-label="E-mail" data-f="email" type="email" maxlength="180" class="${EMP_INPUT}" />
+            <p class="row-msg hidden text-[11px] font-medium text-rose-600 mt-1"></p></td>
+        </tr>`;
+    }
+
+    function addEmployeeRows(n) {
+      document.getElementById('ne-rows').insertAdjacentHTML('beforeend', Array.from({ length: n }, employeeRowHtml).join(''));
+    }
+
+    function openNewEmployeeModal() {
+      openModal('Add New Employees', `
+        <form onsubmit="submitNewEmployees(event)" novalidate class="space-y-3">
+          <p class="text-xs text-slate-500">Fill one row per employee; empty rows are ignored. An employee is rejected if the Employee No. already exists, the same name already exists in that department, or the e-mail is already in use.</p>
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[760px] text-left">
+              <thead><tr class="text-xs font-semibold text-slate-700">
+                <th class="p-1 w-[15%]">Employee No. *</th><th class="p-1 w-[20%]">Full Name *</th><th class="p-1 w-[20%]">Department *</th><th class="p-1 w-[20%]">Designation *</th><th class="p-1">E-mail *</th>
+              </tr></thead>
+              <tbody id="ne-rows"></tbody>
+            </table>
+          </div>
+          <button type="button" onclick="addEmployeeRows(5)" class="text-xs font-semibold text-indigo-700 hover:underline">+ Add 5 more rows</button>
+          <p id="ne-error" class="hidden text-xs font-medium text-rose-600"></p>
+          <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700">Close</button>
+            <button id="ne-save" type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Save Employees</button>
+          </div>
+        </form>
+      `);
+      const box = document.getElementById('modal-box');
+      box.classList.remove('max-w-2xl'); box.classList.add('max-w-6xl');
+      addEmployeeRows(EMP_ROWS);
+    }
+
+    // Saves row by row: saved rows are locked and marked, rejected rows stay editable with the reason.
+    async function submitNewEmployees(e) {
+      e.preventDefault();
+      const err = document.getElementById('ne-error');
+      const save = document.getElementById('ne-save');
+      const showError = msg => { err.textContent = msg; err.classList.toggle('hidden', !msg); };
+      const note = (row, msg, ok) => {
+        const p = row.querySelector('.row-msg');
+        p.textContent = msg;
+        p.className = `row-msg text-[11px] font-medium mt-1 ${ok ? 'text-emerald-600' : 'text-rose-600'}${msg ? '' : ' hidden'}`;
+      };
+      showError('');
+
+      const rows = [...document.querySelectorAll('#ne-rows .emp-row')].filter(r => !r.dataset.saved);
+      const filled = rows.map(row => {
+        note(row, '');
+        const get = k => row.querySelector(`[data-f="${k}"]`).value.trim();
+        return { row, f: { empNo: get('empNo').toUpperCase(), name: get('name').replace(/\s+/g, ' '), dept: get('dept'), title: get('title'), email: get('email').toLowerCase() } };
+      }).filter(({ f }) => f.empNo || f.name || f.title || f.email); // a pre-selected department alone is an empty row
+      if (!filled.length) return showError('Fill in at least one row.');
+
+      save.disabled = true; save.textContent = 'Saving...';
+      let added = 0, failed = 0;
+      for (const { row, f } of filled) {
+        let problem = null;
+        if (!f.empNo || !f.name || !f.dept || !f.title || !f.email) problem = 'All five columns are required.';
+        else if (!row.querySelector('[data-f="email"]').checkValidity()) problem = 'Enter a valid e-mail address.';
+        if (!problem) {
+          try {
+            const d = state.departmentList.find(x => x.name === f.dept);
+            await api('POST', '/api/employees', { employee_code: f.empNo, full_name: f.name, email: f.email, job_title: f.title, department_id: d ? d.id : null });
+            row.dataset.saved = '1';
+            row.querySelectorAll('input, select').forEach(el => { el.disabled = true; el.classList.add('bg-emerald-50'); });
+            note(row, 'Saved', true);
+            added++;
+            continue;
+          } catch (ex) { problem = ex.message; }
+        }
+        if (!state.token) return; // session expired while saving
+        note(row, problem);
+        failed++;
+      }
+      save.disabled = false; save.textContent = 'Save Employees';
+
+      if (added) {
+        try { await refreshAndRender(); } catch (ex) { apiFail('Could not refresh the list', ex); }
+        showToast('Employees Added', `${added} employee${added > 1 ? 's' : ''} saved.`, 'success');
+      }
+      if (failed) showError(`${failed} row${failed > 1 ? 's were' : ' was'} not saved. Correct the marked rows and save again.`);
+      else closeModal();
     }
 
     function openEditCompetencyModal(cmId) {
@@ -2576,7 +2623,6 @@ app.listen(process.env.PORT || 3000);
       state.activeTab = 'dashboard';
       await loadAllData();
       hideLogin();
-      document.getElementById('role-switcher').classList.add('hidden');
       document.getElementById('logout-btn').classList.remove('hidden');
       renderNavigation();
       renderApp();
@@ -2587,6 +2633,9 @@ app.listen(process.env.PORT || 3000);
       clearToken();
       state.token = null;
       state.competencyMappings = []; state.tniRecords = []; state.documents = []; state.auditLogs = [];
+      state.employees = []; state.mailLists = []; state.users = {}; state.sort = {};
+      state.searchQuery = ''; state.filterDept = 'ALL'; state.filterStatus = 'ALL'; state.regFilter = 'ALL';
+      closeModal();
       document.getElementById('logout-btn').classList.add('hidden');
       document.getElementById('main-content').innerHTML = '';
       showLogin();
@@ -2630,7 +2679,7 @@ app.listen(process.env.PORT || 3000);
       }));
       state.documents = docs.map(d => ({
         id: d.id, title: d.title, category: d.category, fileName: d.file_name, size: d.file_size || '',
-        uploadedBy: d.uploaded_by_name || '—', date: String(d.created_at || '').slice(0, 10), summary: d.summary || ''
+        hasFile: !!d.has_file, uploadedBy: d.uploaded_by_name || '—', date: String(d.created_at || '').slice(0, 10), summary: d.summary || ''
       }));
       state.invertCompetencyLogic = !!(flag && flag.enabled);
       state.auditLogs = logs.map(a => ({
@@ -2778,30 +2827,34 @@ app.listen(process.env.PORT || 3000);
 
     async function apiSubmitDoc(e) {
       e.preventDefault();
+      const file = document.getElementById('doc-file').files[0];
+      const problem = checkPdf(file);
+      if (problem) return showToast('Not Uploaded', problem, 'warning');
+      const button = e.target.querySelector('[type="submit"]');
+      button.disabled = true;
       try {
-        await api('POST', '/api/documents', {
+        const query = new URLSearchParams({
           title: document.getElementById('doc-title').value.trim(),
           category: document.getElementById('doc-cat').value,
-          summary: document.getElementById('doc-sum').value
+          summary: document.getElementById('doc-sum').value,
+          file_name: file.name
         });
+        await sendPdf('POST', '/api/documents?' + query, file);
         closeModal();
         await refreshAndRender();
         showToast('Document Uploaded', 'Document is now available in Downloads.', 'success');
-      } catch (err) { apiFail('Could not upload document', err); }
+      } catch (err) { button.disabled = false; apiFail('Could not upload document', err); }
     }
 
     // =========================================================================
     // 14. START-UP
     // =========================================================================
     async function initApp() {
-      state.apiMode = await detectApi();
-      if (!state.apiMode) {
-        showBanner('Demo mode: the API server was not reachable, so this page is using built-in sample data (nothing is saved). Start the server with "npm start" and open http://localhost:3000 for live data.');
-        renderNavigation();
-        renderApp();
+      if (!(await detectApi())) {
+        showBanner('The server is not reachable, so sign-in is unavailable. Start it with "npm start", open http://localhost:3000 and reload this page.');
+        showLogin();
         return;
       }
-      document.getElementById('role-switcher').classList.add('hidden');
       const saved = readToken();
       if (saved) {
         state.token = saved;

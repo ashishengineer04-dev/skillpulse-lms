@@ -31,6 +31,7 @@ CREATE TABLE employees (
   full_name     VARCHAR(150) NOT NULL,
   email         VARCHAR(180) UNIQUE NOT NULL,
   job_title     VARCHAR(120),
+  contact_no    VARCHAR(30),
   department_id INT NOT NULL REFERENCES departments(id),
   created_at    TIMESTAMPTZ DEFAULT NOW()
 );
@@ -74,8 +75,7 @@ CREATE TABLE competency_mappings (
   needs_training    BOOLEAN NOT NULL,
   cycle_label       VARCHAR(30) NOT NULL,
   assessed_by       UUID REFERENCES users(id),
-  updated_at        TIMESTAMPTZ DEFAULT NOW(),
-  UNIQUE (employee_id, topic_id, cycle_label)
+  updated_at        TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE TABLE training_needs_and_plan (

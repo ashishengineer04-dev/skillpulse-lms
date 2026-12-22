@@ -66,6 +66,16 @@ const MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV
 const FISCAL_MONTHS = ['APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC','JAN','FEB','MAR'];
 const CATEGORIES = ['Technical', 'Behavioral', 'General'];
 const STATUSES = ['Pending Approval', 'Approved for Annual Plan', 'Scheduled', 'Completed'];
+const currentCycleLabel = () => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: 'numeric'
+  }).formatToParts(new Date()).map((part) => [part.type, part.value]));
+  const month = Number(parts.month) - 1;
+  const year = Number(parts.year);
+  const fiscalYear = month >= 3 ? year : year - 1;
+  const half = month >= 3 && month <= 8 ? 'H1' : 'H2';
+  return `${half} ${fiscalYear}-${String(fiscalYear + 1).slice(2)}`;
+};
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -87,6 +97,32 @@ async function sendNotificationEmail({ to, subject, body }) {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cleanText = (v) => String(v ?? '').trim().replace(/\s+/g, ' ');
+
+let competencyCycleConstraintReady;
+const ensureCompetencyCycleConstraintRemoved = () => (competencyCycleConstraintReady ??= pool
+  .query('ALTER TABLE competency_mappings DROP CONSTRAINT IF EXISTS competency_mappings_employee_id_topic_id_cycle_label_key')
+  .catch((err) => { competencyCycleConstraintReady = undefined; throw err; }));
+
+async function findRecentTopicAssignment(db, employeeId, topicIds) {
+  const { rows } = await db.query(
+    `SELECT topic_id, assigned_at FROM (
+       SELECT topic_id, updated_at AS assigned_at
+         FROM competency_mappings
+        WHERE employee_id=$1 AND topic_id=ANY($2::int[])
+          AND updated_at >= NOW() - INTERVAL '1 year'
+       UNION ALL
+       SELECT topic_id, created_at AS assigned_at
+         FROM training_needs_and_plan
+        WHERE employee_id=$1 AND topic_id=ANY($2::int[])
+          AND created_at >= NOW() - INTERVAL '1 year'
+     ) recent_assignments
+     ORDER BY assigned_at DESC
+     LIMIT 1`, [employeeId, topicIds]);
+  return rows[0] || null;
+}
+
+const oneYearRepeatMessage = (topicTitle) =>
+  `"${topicTitle}" was assigned to this employee within the last year and cannot be assigned again yet.`;
 
 async function audit(actor, action, entity, details = {}) {
   await pool.query(
@@ -169,17 +205,44 @@ app.get('/api/me', authenticate(), wrap(async (req, res) => {
 
 // ---------- reference data ----------
 app.post('/api/departments', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
-  const name = cleanText(req.body?.name);
-  if (!name || name.length > 120) return res.status(400).json({ error: 'Department name is required (max 120 characters)' });
-  const dup = await pool.query('SELECT name FROM departments WHERE lower(name) = lower($1)', [name]);
-  if (dup.rowCount) return res.status(409).json({ error: `The department "${dup.rows[0].name}" already exists.` });
+  const supplied = Array.isArray(req.body?.names)
+    ? req.body.names
+    : String(req.body?.name ?? '').split(',');
+  const names = supplied.map(cleanText).filter(Boolean);
+  if (!names.length) return res.status(400).json({ error: 'Enter at least one department name' });
+  const tooLong = names.find((name) => name.length > 120);
+  if (tooLong) return res.status(400).json({ error: `Department names must be 120 characters or fewer: "${tooLong}"` });
+
+  const normalized = names.map((name) => name.toLowerCase());
+  const duplicatesInRequest = names.filter((name, index) => normalized.indexOf(normalized[index]) !== index);
+  if (duplicatesInRequest.length) {
+    return res.status(409).json({ error: `Repeated department name in request: "${duplicatesInRequest[0]}"` });
+  }
+
+  const client = await pool.connect();
   try {
-    const { rows } = await pool.query('INSERT INTO departments (name) VALUES ($1) RETURNING id, name', [name]);
-    await audit(req.user, 'ADD_DEPARTMENT', name);
-    res.status(201).json(rows[0]);
+    await client.query('BEGIN');
+    const existing = await client.query(
+      'SELECT name FROM departments WHERE lower(name) = ANY($1::text[])', [normalized]);
+    if (existing.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `The department "${existing.rows[0].name}" already exists.` });
+    }
+
+    const { rows } = await client.query(
+      `INSERT INTO departments (name)
+       SELECT submitted.name FROM unnest($1::text[]) AS submitted(name)
+       RETURNING id, name`, [names]);
+    await client.query('COMMIT');
+
+    for (const row of rows) await audit(req.user, 'ADD_DEPARTMENT', row.name);
+    res.status(201).json({ departments: rows });
   } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ error: 'This department already exists.' });
+    try { await client.query('ROLLBACK'); } catch {}
+    if (err.code === '23505') return res.status(409).json({ error: 'One of these departments already exists.' });
     throw err;
+  } finally {
+    client.release();
   }
 }));
 
@@ -187,25 +250,34 @@ app.get('/api/departments', authenticate(), wrap(async (_req, res) => {
   res.json((await pool.query('SELECT id, name FROM departments ORDER BY name')).rows);
 }));
 
+let employeeContactColumnReady;
+const ensureEmployeeContactColumn = () => (employeeContactColumnReady ??= pool
+  .query('ALTER TABLE employees ADD COLUMN IF NOT EXISTS contact_no VARCHAR(30)')
+  .catch((err) => { employeeContactColumnReady = undefined; throw err; }));
+
 app.get('/api/employees', authenticate(), wrap(async (req, res) => {
+  await ensureEmployeeContactColumn();
   const sc = deptScope(req.user, 'e.department_id');
   const { rows } = await pool.query(
-    `SELECT e.id, e.employee_code, e.full_name, e.email, e.job_title, d.name AS department
+    `SELECT e.id, e.employee_code, e.full_name, e.email, e.job_title, e.contact_no, d.name AS department
        FROM employees e JOIN departments d ON d.id = e.department_id
       WHERE ${sc.sql} ORDER BY e.full_name`, sc.params);
   res.json(rows);
 }));
 
 app.post('/api/employees', authenticate(), wrap(async (req, res) => {
+  await ensureEmployeeContactColumn();
   const employee_code = cleanText(req.body?.employee_code).toUpperCase();
   const full_name = cleanText(req.body?.full_name);
   const email = cleanText(req.body?.email).toLowerCase();
   const job_title = cleanText(req.body?.job_title) || null;
+  const contact_no = cleanText(req.body?.contact_no) || null;
   let department_id = Number(req.body?.department_id);
   if (!employee_code || !full_name || !email) {
     return res.status(400).json({ error: 'Employee No., name and e-mail are required' });
   }
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid e-mail address' });
+  if (contact_no && contact_no.length > 30) return res.status(400).json({ error: 'Contact number must be 30 characters or fewer' });
   // An HOD can only add people to their own department.
   if (req.user.role === 'HOD') department_id = req.user.department_id;
   const dept = (await pool.query('SELECT id, name FROM departments WHERE id = $1', [department_id])).rows[0];
@@ -231,8 +303,8 @@ app.post('/api/employees', authenticate(), wrap(async (req, res) => {
   let row;
   try {
     row = (await pool.query(
-      `INSERT INTO employees (employee_code, full_name, email, job_title, department_id)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`, [employee_code, full_name, email, job_title, dept.id])).rows[0];
+      `INSERT INTO employees (employee_code, full_name, email, job_title, department_id, contact_no)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [employee_code, full_name, email, job_title, dept.id, contact_no])).rows[0];
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'This employee already exists.' });
     throw err;
@@ -293,7 +365,8 @@ app.get('/api/competencies', authenticate(), wrap(async (req, res) => {
 }));
 
 app.post('/api/competencies', authenticate(), wrap(async (req, res) => {
-  const { employee_id, topic_id, required_score, actual_score, cycle_label = 'H1 2026-27' } = req.body ?? {};
+  const { employee_id, topic_id, required_score, actual_score } = req.body ?? {};
+  const cycle_label = cleanText(req.body?.cycle_label) || currentCycleLabel();
   const req_s = Number(required_score), act_s = Number(actual_score);
   if (![req_s, act_s].every((n) => Number.isInteger(n) && n >= 1 && n <= 5)) {
     return res.status(400).json({ error: 'Scores must be integers between 1 and 5' });
@@ -308,17 +381,21 @@ app.post('/api/competencies', authenticate(), wrap(async (req, res) => {
   const topic = (await pool.query('SELECT * FROM master_training_topics WHERE id = $1 AND is_active', [topic_id])).rows[0];
   if (!topic) return res.status(404).json({ error: 'Training topic not found' });
 
-  const exists = await pool.query(
-    'SELECT 1 FROM competency_mappings WHERE employee_id=$1 AND topic_id=$2 AND cycle_label=$3', [emp.id, topic.id, cycle_label]);
-  if (exists.rowCount) {
-    return res.status(409).json({ error: 'This employee is already mapped for this topic in this cycle. Only the Super Admin can modify existing scores.' });
-  }
+  const recentAssignment = await findRecentTopicAssignment(pool, emp.id, [topic.id]);
+  if (recentAssignment) return res.status(409).json({ error: oneYearRepeatMessage(topic.title) });
 
   const result = evaluateCompetency(req_s, act_s, await getInvertFlag());
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(31415, $1::int)', [emp.id]);
+    await ensureCompetencyCycleConstraintRemoved();
+    const latestAssignment = await findRecentTopicAssignment(client, emp.id, [topic.id]);
+    if (latestAssignment) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: oneYearRepeatMessage(topic.title) });
+    }
     const { rows } = await client.query(
       `INSERT INTO competency_mappings
          (employee_id, department_id, topic_id, required_score, actual_score, evaluation_result, needs_training, cycle_label, assessed_by)
@@ -329,7 +406,8 @@ app.post('/api/competencies', authenticate(), wrap(async (req, res) => {
     let tni = null;
     if (result.needsTraining) {
       const dup = await client.query(
-        `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2 AND status <> 'Completed'`,
+        `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2
+          AND created_at >= NOW() - INTERVAL '1 year'`,
         [emp.id, topic.id]);
       if (!dup.rowCount) {
         tni = (await client.query(
@@ -348,6 +426,102 @@ app.post('/api/competencies', authenticate(), wrap(async (req, res) => {
   } finally {
     client.release();
   }
+}));
+
+app.post('/api/competencies/batch', authenticate(), wrap(async (req, res) => {
+  const employeeId = Number(req.body?.employee_id);
+  const cycleLabel = cleanText(req.body?.cycle_label) || currentCycleLabel();
+  const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+  if (!Number.isInteger(employeeId)) return res.status(400).json({ error: 'Select a valid employee' });
+  if (!rawEntries.length || rawEntries.length > 100) {
+    return res.status(400).json({ error: 'Add between 1 and 100 competency rows' });
+  }
+
+  const entries = rawEntries.map((entry) => ({
+    topicId: Number(entry?.topic_id),
+    requiredScore: Number(entry?.required_score),
+    actualScore: Number(entry?.actual_score)
+  }));
+  if (entries.some((entry) => !Number.isInteger(entry.topicId) ||
+      ![entry.requiredScore, entry.actualScore].every((score) => Number.isInteger(score) && score >= 1 && score <= 5))) {
+    return res.status(400).json({ error: 'Every row needs a topic and scores between 1 and 5' });
+  }
+  const topicIds = entries.map((entry) => entry.topicId);
+  if (new Set(topicIds).size !== topicIds.length) {
+    return res.status(409).json({ error: 'Each topic can appear only once in a submission' });
+  }
+
+  const employee = (await pool.query('SELECT * FROM employees WHERE id=$1', [employeeId])).rows[0];
+  if (!employee) return res.status(404).json({ error: 'Employee not found' });
+  if (req.user.role === 'HOD' && employee.department_id !== req.user.department_id) {
+    return res.status(403).json({ error: 'You can only assess employees in your department' });
+  }
+  const topics = (await pool.query(
+    'SELECT id, title, category FROM master_training_topics WHERE id=ANY($1::int[]) AND is_active', [topicIds])).rows;
+  if (topics.length !== topicIds.length) return res.status(404).json({ error: 'One or more training topics were not found' });
+  const recentAssignment = await findRecentTopicAssignment(pool, employee.id, topicIds);
+  if (recentAssignment) {
+    const topic = topics.find((item) => item.id === recentAssignment.topic_id);
+    return res.status(409).json({ error: oneYearRepeatMessage(topic?.title || 'This training') });
+  }
+
+  const topicById = new Map(topics.map((topic) => [topic.id, topic]));
+  const inverted = await getInvertFlag();
+  const client = await pool.connect();
+  const results = [];
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(31415, $1::int)', [employee.id]);
+    await ensureCompetencyCycleConstraintRemoved();
+    const latestAssignment = await findRecentTopicAssignment(client, employee.id, topicIds);
+    if (latestAssignment) {
+      const topic = topics.find((item) => item.id === latestAssignment.topic_id);
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: oneYearRepeatMessage(topic?.title || 'This training') });
+    }
+    for (const entry of entries) {
+      const topic = topicById.get(entry.topicId);
+      const evaluation = evaluateCompetency(entry.requiredScore, entry.actualScore, inverted);
+      const mapping = (await client.query(
+        `INSERT INTO competency_mappings
+           (employee_id, department_id, topic_id, required_score, actual_score, evaluation_result, needs_training, cycle_label, assessed_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [employee.id, employee.department_id, topic.id, entry.requiredScore, entry.actualScore,
+          evaluation.label, evaluation.needsTraining, cycleLabel, req.user.id])).rows[0];
+
+      let tni = null;
+      if (evaluation.needsTraining) {
+        const openTni = await client.query(
+          `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2
+            AND created_at >= NOW() - INTERVAL '1 year'`,
+          [employee.id, topic.id]);
+        if (!openTni.rowCount) {
+          tni = (await client.query(
+            `INSERT INTO training_needs_and_plan (competency_id, employee_id, department_id, topic_id, category, cycle_label, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+            [mapping.id, employee.id, employee.department_id, topic.id, topic.category, cycleLabel, req.user.id])).rows[0];
+        }
+      }
+      results.push({ mapping, topic: topic.title, result: evaluation.label, autoTriggeredTNI: Boolean(tni), tni });
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    if (err.code === '23505') return res.status(409).json({ error: 'A duplicate assignment was detected. Refresh the page and try again.' });
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  for (const result of results) {
+    await audit(req.user, 'CREATE_COMPETENCY', `${employee.full_name} (${employee.employee_code})`, {
+      topic: result.topic,
+      required: result.mapping.required_score,
+      actual: result.mapping.actual_score,
+      result: result.result
+    });
+  }
+  res.status(201).json({ results });
 }));
 
 // Only the Super Admin may modify scores of an existing mapping.
@@ -376,7 +550,8 @@ app.patch('/api/competencies/:id', authenticate(['SUPER_ADMIN']), wrap(async (re
     let tni = null;
     if (result.needsTraining) {
       const dup = await client.query(
-        `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2 AND status <> 'Completed'`,
+        `SELECT 1 FROM training_needs_and_plan WHERE employee_id=$1 AND topic_id=$2
+          AND created_at >= NOW() - INTERVAL '1 year'`,
         [cur.employee_id, cur.topic_id]);
       if (!dup.rowCount) {
         tni = (await client.query(
@@ -479,13 +654,33 @@ app.post('/api/tni', authenticate(), wrap(async (req, res) => {
     return res.status(403).json({ error: 'You can only raise TNIs for your department' });
   }
   if (!CATEGORIES.includes(category)) return res.status(400).json({ error: 'Invalid category' });
+  const topic = (await pool.query('SELECT id, title, category FROM master_training_topics WHERE id=$1 AND is_active', [topic_id])).rows[0];
+  if (!topic) return res.status(404).json({ error: 'Training topic not found' });
+  const normalizedCategory = topic.category || category;
   const month = scheduled_date ? monthFromDate(scheduled_date) : null;
-  const { rows } = await pool.query(
-    `INSERT INTO training_needs_and_plan (employee_id, department_id, topic_id, category, fiscal_month, scheduled_date, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [emp.id, emp.department_id, topic_id, category, month, scheduled_date ?? null, req.user.id]);
+  const client = await pool.connect();
+  let tni;
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(31415, $1::int)', [emp.id]);
+    const recentAssignment = await findRecentTopicAssignment(client, emp.id, [topic.id]);
+    if (recentAssignment) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: oneYearRepeatMessage(topic.title) });
+    }
+    tni = (await client.query(
+      `INSERT INTO training_needs_and_plan (employee_id, department_id, topic_id, category, fiscal_month, scheduled_date, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [emp.id, emp.department_id, topic.id, normalizedCategory, month, scheduled_date ?? null, req.user.id])).rows[0];
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
   await audit(req.user, 'TNI_CREATED', emp.full_name, { topic_id, category, month });
-  res.status(201).json(rows[0]);
+  res.status(201).json(tni);
 }));
 
 app.patch('/api/tni/:id', authenticate(), wrap(async (req, res) => {

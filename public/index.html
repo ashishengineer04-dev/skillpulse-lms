@@ -46,7 +46,7 @@
   <div id="login-screen" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-50 p-4">
     <form onsubmit="doLogin(event)" class="bg-white w-full max-w-sm rounded-xl border border-slate-200 shadow-md p-6 space-y-4">
       <div class="text-center">
-        <div class="mx-auto w-11 h-11 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold">SP</div>
+        <img src="/logo.avif" alt="SkillPulse LMS logo" class="mx-auto w-14 h-14 object-contain" />
         <h1 class="text-xl font-bold text-slate-900 mt-3">SkillPulse<span class="text-indigo-600">LMS</span></h1>
         <p class="text-xs text-slate-500">Sign in to your account</p>
       </div>
@@ -73,12 +73,7 @@
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
           <div class="flex items-center gap-2.5">
-            <div class="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-sm">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 14l9-5-9-5-9 5 9 5z"/>
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z"/>
-              </svg>
-            </div>
+            <img src="/logo.avif" alt="SkillPulse LMS logo" class="w-9 h-9 object-contain" />
             <div>
               <span class="font-bold text-lg tracking-tight text-slate-900">SkillPulse<span class="text-indigo-600">LMS</span></span>
               <span class="hidden sm:block text-[11px] font-medium text-slate-500 -mt-1">Enterprise Competency & Training Suite</span>
@@ -143,6 +138,7 @@
       token: null,
       currentRole: 'API',
       activeTab: 'dashboard',
+      adminView: 'master',
       invertCompetencyLogic: false, // Admin toggle for competency rule
       searchQuery: '',
       filterDept: 'ALL',
@@ -332,6 +328,12 @@
       document.getElementById('active-user-dept').textContent = user.dept === 'ALL' ? 'All Departments (Super Admin)' : `Department: ${user.dept}`;
 
       const allowedTabs = NAV_ITEMS.filter(item => item.roles.includes(user.role));
+      const adminIndex = allowedTabs.findIndex(item => item.id === 'admin');
+      const analyticsIndex = allowedTabs.findIndex(item => item.id === 'dashboard');
+      if (adminIndex >= 0 && analyticsIndex >= 0 && adminIndex > analyticsIndex) {
+        const [adminItem] = allowedTabs.splice(adminIndex, 1);
+        allowedTabs.splice(analyticsIndex, 0, adminItem);
+      }
       if (!allowedTabs.some(t => t.id === state.activeTab)) {
         state.activeTab = 'dashboard';
       }
@@ -402,7 +404,7 @@
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 class="text-2xl font-bold text-slate-900">Training & Competency Analytics</h1>
-            <p class="text-sm text-slate-500 mt-0.5">Fiscal Year 2026–27 (APR 2026 – MAR 2027) • Scope: <strong class="text-slate-700">${user.dept === 'ALL' ? 'Enterprise-Wide' : user.dept}</strong></p>
+            <p class="text-sm text-slate-500 mt-0.5">Training, Competencies, Learning &amp; Development</p>
           </div>
           <button onclick="window.print()" class="inline-flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 shadow-sm">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
@@ -429,7 +431,7 @@
               <span class="text-3xl font-bold text-rose-600">${skillGapsCount}</span>
               <span class="text-xs font-medium text-slate-500">Out of ${mappings.length} Mappings</span>
             </div>
-            <p class="text-xs text-slate-500 mt-3">Semi-Annual Cycle: H1 2026-27</p>
+            <p class="text-xs text-slate-500 mt-3">Current Semi-Annual Cycle: ${currentCycleLabel()}</p>
           </div>
 
           <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
@@ -509,56 +511,78 @@
 
       openModal('New 6-Month Competency Assessment', `
         <form onsubmit="submitCompetencyForm(event)" class="space-y-4">
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">Employee Name *</label>
-            <select id="cm-emp" onchange="autoFillEmpMeta(this.value)" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-              ${eligibleEmps.map(e => `<option value="${e.id}">${e.name} (${e.id})</option>`).join('')}
-            </select>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Employee Name *</label>
+              <select id="cm-emp" onchange="autoFillEmpMeta(this.value)" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+                ${eligibleEmps.map(e => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(e.id)})</option>`).join('')}
+              </select>
+            </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">Department (Auto-Populated)</label>
-              <input id="cm-dept" type="text" readonly value="${eligibleEmps[0]?.dept || ''}" class="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-sm text-slate-600 font-medium" />
+              <input id="cm-dept" type="text" readonly value="${esc(eligibleEmps[0]?.dept || '')}" class="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-sm text-slate-600 font-medium" />
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">Job Title / Designation</label>
-              <input id="cm-title" type="text" readonly value="${eligibleEmps[0]?.title || ''}" class="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-sm text-slate-600 font-medium" />
+              <input id="cm-title" type="text" readonly value="${esc(eligibleEmps[0]?.title || '')}" class="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-sm text-slate-600 font-medium" />
             </div>
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">Training Topic (Master List) *</label>
-            <select id="cm-topic" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-              ${state.masterTopics.map(t => `<option value="${t.id}">${t.name} [${t.category}]</option>`).join('')}
-            </select>
+          <div class="space-y-2">
+            <p class="text-xs font-semibold text-slate-700">Training Topics and Scores</p>
+            <p class="text-xs text-slate-500">A training topic cannot be assigned to the same employee again within one year.</p>
+            <div id="cm-rows" class="space-y-2"></div>
+            <button type="button" onclick="addCompetencyRow()" class="px-4 py-2 bg-white border border-slate-400 text-slate-800 rounded-lg text-sm font-medium hover:bg-slate-50">Add New Row</button>
           </div>
-          <div class="grid grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Required Score (1–5) *</label>
-              <select id="cm-req" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-                <option value="1">1 - Basic Awareness</option>
-                <option value="2">2 - Novice</option>
-                <option value="3">3 - Competent</option>
-                <option value="4" selected>4 - Proficient</option>
-                <option value="5">5 - Expert</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Actual Score (1–5) *</label>
-              <select id="cm-act" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-                <option value="1">1 - Basic Awareness</option>
-                <option value="2">2 - Novice</option>
-                <option value="3" selected>3 - Competent</option>
-                <option value="4">4 - Proficient</option>
-                <option value="5">5 - Expert</option>
-              </select>
-            </div>
-          </div>
+          <p id="cm-error" class="hidden text-xs font-medium text-rose-600"></p>
           <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
             <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700">Cancel</button>
-            <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Save Assessment</button>
+            <button id="cm-save" type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Save Assessments</button>
           </div>
         </form>
       `);
+
+      const box = document.getElementById('modal-box');
+      box.classList.remove('max-w-2xl'); box.classList.add('max-w-6xl');
+      addCompetencyRow();
+    }
+
+    function competencyRowHtml() {
+      const topics = state.masterTopics.map(t => `<option value="${esc(t.id)}">${esc(t.name)} [${esc(t.category)}]</option>`).join('');
+      const scores = selected => [1, 2, 3, 4, 5].map(n => `<option value="${n}" ${n === selected ? 'selected' : ''}>${n} - ${['Basic Awareness', 'Novice', 'Competent', 'Proficient', 'Expert'][n - 1]}</option>`).join('');
+      return `
+        <div class="cm-topic-row grid grid-cols-1 md:grid-cols-12 gap-3 items-end rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+          <div class="md:col-span-6">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Training Topic (Master List) *</label>
+            <select data-f="topic" required class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm">${topics}</select>
+          </div>
+          <div class="md:col-span-3">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Required Score (1–5) *</label>
+            <select data-f="required" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm">${scores(4)}</select>
+          </div>
+          <div class="md:col-span-3">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Actual Score (1–5) *</label>
+            <select data-f="actual" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm">${scores(3)}</select>
+          </div>
+          <button type="button" onclick="removeCompetencyRow(this)" class="justify-self-start text-xs font-semibold text-rose-600 hover:underline">Remove row</button>
+        </div>`;
+    }
+
+    function addCompetencyRow() {
+      document.getElementById('cm-rows').insertAdjacentHTML('beforeend', competencyRowHtml());
+    }
+
+    function removeCompetencyRow(button) {
+      const rows = document.querySelectorAll('#cm-rows .cm-topic-row');
+      if (rows.length <= 1) return showToast('Keep One Row', 'At least one competency row is required.', 'info');
+      button.closest('.cm-topic-row').remove();
+    }
+
+    function collectCompetencyEntries() {
+      return [...document.querySelectorAll('#cm-rows .cm-topic-row')].map(row => ({
+        topicId: row.querySelector('[data-f="topic"]').value,
+        requiredScore: Number(row.querySelector('[data-f="required"]').value),
+        actualScore: Number(row.querySelector('[data-f="actual"]').value)
+      }));
     }
 
     function autoFillEmpMeta(empId) {
@@ -573,70 +597,47 @@
       if (state.apiMode) return apiSubmitCompetency(e);
       e.preventDefault();
       const empId = document.getElementById('cm-emp').value;
-      const topicId = document.getElementById('cm-topic').value;
-      const req = Number(document.getElementById('cm-req').value);
-      const act = Number(document.getElementById('cm-act').value);
-
       const emp = state.employees.find(x => x.id === empId);
-      const topic = state.masterTopics.find(x => x.id === topicId);
-      if (state.competencyMappings.some(m => m.empId === emp.id && m.topicId === topic.id && m.cycle === 'H2 2026-27')) {
-        showToast('Already Mapped', `${emp.name} is already mapped for this topic in this cycle. Only the Super Admin can modify existing scores.`, 'warning');
-        return;
+      if (!emp) return showToast('Employee Required', 'Select an employee before saving.', 'warning');
+      const entries = collectCompetencyEntries();
+      const cycle = currentCycleLabel();
+      const duplicateTopic = entries.find((entry, index) => entries.findIndex(other => other.topicId === entry.topicId) !== index);
+      if (duplicateTopic) return showToast('Duplicate Topic', 'Each topic can appear only once in this submission.', 'warning');
+      const existing = entries.find(entry => state.competencyMappings.some(m => m.empId === emp.id && m.topicId === entry.topicId && m.cycle === cycle));
+      if (existing) {
+        const topic = state.masterTopics.find(x => x.id === existing.topicId);
+        return showToast('Already Mapped', `${emp.name} is already mapped for ${topic?.name || 'this topic'} in this cycle.`, 'warning');
       }
 
-      const newRec = {
-        id: nextId('CM'),
-        empId: emp.id,
-        empName: emp.name,
-        dept: emp.dept,
-        title: emp.title,
-        topicId: topic.id,
-        topicName: topic.name,
-        category: topic.category,
-        requiredScore: req,
-        actualScore: act,
-        cycle: 'H2 2026-27',
-        updatedAt: todayISO()
-      };
-      state.competencyMappings.unshift(newRec);
-
-      const evaluation = evaluateCompetencyStatus(req, act);
-      logAudit('CREATE_COMPETENCY', `${emp.name} (${emp.id})`, `Topic: ${topic.name}, Req=${req}, Act=${act} -> ${evaluation.label}`);
-
-      // Auto-trigger TNI if training is required
-      const dupTNI = state.tniRecords.some(t => t.empId === emp.id && t.topicName === topic.name && t.status !== 'Completed');
-      if (evaluation.required && dupTNI) {
-        showToast('Competency Saved', `${emp.name}: ${evaluation.label}. A TNI for this topic already exists.`, 'info');
-      } else if (evaluation.required) {
-        state.tniRecords.unshift({
-          id: nextId('TNI'),
-          empId: emp.id,
-          empName: emp.name,
-          dept: emp.dept,
-          topicName: topic.name,
-          category: topic.category,
-          cycle: 'H2 2026-27',
-          status: 'Pending Approval',
-          month: 'JAN',
-          scheduledDate: '2027-01-22',
-          time: '10:00 AM - 04:00 PM',
-          venue: 'Training Room 1',
-          facultyType: 'Internal',
-          facultyName: 'Senior Subject Lead',
-          facultyOrg: 'Internal L&D',
-          facultyContact: 'ld-team@enterprise.com',
-          attended: false,
-          feedbackScore: null,
-          eval3MonthSent: false,
-          reassessmentScore: null
+      let autoTNI = 0;
+      for (const entry of entries) {
+        const topic = state.masterTopics.find(x => x.id === entry.topicId);
+        if (!topic) continue;
+        const evaluation = evaluateCompetencyStatus(entry.requiredScore, entry.actualScore);
+        state.competencyMappings.unshift({
+          id: nextId('CM'), empId: emp.id, empName: emp.name, dept: emp.dept, title: emp.title,
+          topicId: topic.id, topicName: topic.name, category: topic.category,
+          requiredScore: entry.requiredScore, actualScore: entry.actualScore, cycle, updatedAt: todayISO()
         });
-        showToast('Competency Saved & TNI Auto-Triggered', `${emp.name} scored ${act}/${req}. Automatically added to Training Needs.`, 'warning');
-      } else {
-        showToast('Competency Saved', `${emp.name}: ${evaluation.label}`, 'success');
+        logAudit('CREATE_COMPETENCY', `${emp.name} (${emp.id})`, `Topic: ${topic.name}, Req=${entry.requiredScore}, Act=${entry.actualScore} -> ${evaluation.label}`);
+
+        const dupTNI = state.tniRecords.some(t => t.empId === emp.id && t.topicName === topic.name && t.status !== 'Completed');
+        if (evaluation.required && !dupTNI) {
+          state.tniRecords.unshift({
+            id: nextId('TNI'), empId: emp.id, empName: emp.name, dept: emp.dept,
+            topicName: topic.name, category: topic.category, cycle, status: 'Pending Approval',
+            month: monthFromDate(todayISO()), scheduledDate: todayISO(), time: '10:00 AM - 04:00 PM',
+            venue: 'To be assigned', facultyType: 'Internal', facultyName: 'Not assigned',
+            facultyOrg: 'Internal L&D', facultyContact: '—', attended: false,
+            feedbackScore: null, eval3MonthSent: false, reassessmentScore: null
+          });
+          autoTNI++;
+        }
       }
 
       closeModal();
       renderApp();
+      showToast('Competencies Saved', `${entries.length} assessment${entries.length === 1 ? '' : 's'} saved for ${emp.name}.${autoTNI ? ` ${autoTNI} Training Need(s) added.` : ''}`, autoTNI ? 'warning' : 'success');
     }
 
     function triggerTNIFromCompetency(cmId) {
@@ -653,7 +654,7 @@
         cycle: m.cycle,
         status: 'Pending Approval',
         month: 'FEB',
-        scheduledDate: '2027-02-15',
+        scheduledDate: todayISO(),
         time: '10:00 AM - 04:00 PM',
         venue: 'Main Auditorium',
         facultyType: 'Internal',
@@ -676,6 +677,7 @@
     function openNewTNIModal() {
       const user = getCurrentUser();
       const eligibleEmps = user.role === 'SUPER_ADMIN' ? state.employees : state.employees.filter(e => e.dept === user.dept);
+      const defaultMonth = monthFromDate(todayISO()) || 'APR';
 
       openModal('Create Training Need (TNI)', `
         <form onsubmit="submitNewTNI(event)" class="space-y-4">
@@ -705,12 +707,12 @@
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">Target Fiscal Month *</label>
               <select id="tni-month" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-                ${FISCAL_MONTHS.map(m => `<option value="${m}" ${m==='JAN'?'selected':''}>${m}</option>`).join('')}
+                ${FISCAL_MONTHS.map(m => `<option value="${m}" ${m === defaultMonth ? 'selected' : ''}>${m}</option>`).join('')}
               </select>
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">Scheduled Date *</label>
-              <input id="tni-date" type="date" value="2027-01-15" onchange="syncMonth(this, 'tni-month')" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+              <input id="tni-date" type="date" value="${todayISO()}" onchange="syncMonth(this, 'tni-month')" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
             </div>
           </div>
           <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
@@ -737,7 +739,7 @@
         dept: emp.dept,
         topicName: topic,
         category: cat,
-        cycle: 'H2 2026-27',
+        cycle: currentCycleLabel(),
         status: 'Pending Approval',
         month,
         scheduledDate: date,
@@ -854,12 +856,14 @@
     // =========================================================================
     function renderAnnualCalendar() {
       const records = filterByRBAC(state.tniRecords);
+      const now = new Date();
+      const fiscalYearStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
 
       return `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 class="text-2xl font-bold text-slate-900">Annual Training Plan (Fiscal Year APR–MAR)</h1>
-            <p class="text-sm text-slate-500 mt-0.5">12-Month Fiscal Matrix (April 2026 – March 2027) displaying target departments, dates, and faculty</p>
+            <p class="text-sm text-slate-500 mt-0.5">12-month fiscal matrix for ${fiscalYearStart}–${fiscalYearStart + 1}, displaying scheduled training by month, department, and faculty</p>
           </div>
           <button onclick="exportAnnualPlanCSV()" class="px-4 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50">Export Annual Matrix</button>
         </div>
@@ -867,7 +871,7 @@
         <!-- 12-Month Fiscal Grid -->
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           ${FISCAL_MONTHS.map((month, idx) => {
-            const yearLabel = idx < 9 ? '2026' : '2027';
+            const yearLabel = idx < 9 ? fiscalYearStart : fiscalYearStart + 1;
             const monthSessions = records.filter(r => r.month === month);
             return `
               <div class="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
@@ -989,7 +993,7 @@
               <p class="text-[11px]">VP - HR & L&D Head</p>
             </div>
             <div class="text-right">
-              <p class="font-mono text-[11px] text-slate-400">CERT-ID: ${String(r.id).slice(0, 8).toUpperCase()}-2027</p>
+              <p class="font-mono text-[11px] text-slate-400">CERT-ID: ${String(r.id).slice(0, 8).toUpperCase()}-${new Date().getFullYear()}</p>
               <p class="text-[11px] font-semibold text-emerald-700">Verified Digital Credential</p>
             </div>
           </div>
@@ -1009,6 +1013,14 @@
     // =========================================================================
     function renderDownloadsModule() {
       const isAdmin = getCurrentUser().role === 'SUPER_ADMIN';
+      const standardCategories = [
+        'Training Policies', 'Competency Matrices', 'Attendance Sheets',
+        'Feedback Forms', 'Study Material', 'Training Effective Evaluation Form'
+      ];
+      const categories = [...standardCategories, ...new Set(state.documents
+        .map(doc => doc.category).filter(category => category && !standardCategories.includes(category)))];
+      const docsByCategory = new Map(categories.map(category => [category,
+        state.documents.filter(doc => doc.category === category)]));
 
       return `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1019,27 +1031,36 @@
           ${isAdmin ? `<button onclick="openUploadDocModal()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">+ Upload Document</button>` : ''}
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          ${state.documents.map(doc => `
-            <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
-              <div>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700">${esc(doc.category)}</span>
-                  <span class="text-xs text-slate-400">${doc.size}</span>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          ${categories.map(category => {
+            const documents = docsByCategory.get(category) || [];
+            return `
+              <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <header class="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
+                  <h2 class="font-bold text-slate-900">${esc(category)}</h2>
+                  <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700">${documents.length} ${documents.length === 1 ? 'file' : 'files'}</span>
+                </header>
+                <div class="divide-y divide-slate-100">
+                  ${documents.length ? documents.map(doc => `
+                    <article class="p-4 flex flex-col gap-3">
+                      <div class="flex items-start gap-3">
+                        <div class="shrink-0 w-10 h-10 rounded-lg bg-red-50 text-red-600 flex items-center justify-center font-bold text-xs">PDF</div>
+                        <div class="min-w-0 flex-1">
+                          <h3 class="text-sm font-bold text-slate-900 break-words">${esc(doc.title)}</h3>
+                          <p class="text-xs text-slate-500 mt-1 leading-relaxed">${esc(doc.summary)}</p>
+                          <p class="text-[11px] text-slate-400 mt-1">${esc(doc.size)} · Updated ${esc(doc.date)}${doc.fileName ? ` · ${esc(doc.fileName)}` : ''}</p>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap justify-end gap-2">
+                        ${isAdmin ? `<label class="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer">${doc.hasFile ? 'Replace PDF' : 'Attach PDF'}<input type="file" accept="application/pdf,.pdf" class="sr-only" onchange="attachPdf('${doc.id}', this)" /></label>` : ''}
+                        <button onclick="previewDocument('${doc.id}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">Preview</button>
+                        <button onclick="downloadDocument('${doc.id}')" class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold">Download</button>
+                      </div>
+                    </article>
+                  `).join('') : '<p class="p-5 text-sm text-slate-400">No documents uploaded in this category yet.</p>'}
                 </div>
-                <h3 class="text-base font-bold text-slate-900 mt-3">${esc(doc.title)}</h3>
-                <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">${esc(doc.summary)}</p>
-              </div>
-              <div class="mt-5 pt-3 border-t border-slate-100 flex flex-col gap-2">
-                <span class="text-[11px] text-slate-400">Updated ${doc.date}</span>
-                <div class="flex justify-end gap-2 whitespace-nowrap">
-                  ${isAdmin ? `<label class="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer">${doc.hasFile ? 'Replace PDF' : 'Attach PDF'}<input type="file" accept="application/pdf,.pdf" class="sr-only" onchange="attachPdf('${doc.id}', this)" /></label>` : ''}
-                  <button onclick="previewDocument('${doc.id}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">Preview</button>
-                  <button onclick="downloadDocument('${doc.id}')" class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold">Download</button>
-                </div>
-              </div>
-            </div>
-          `).join('')}
+              </section>`;
+          }).join('')}
         </div>
       `;
     }
@@ -1156,10 +1177,52 @@
     // 10. SUPER ADMIN SETTINGS, MASTER TOPICS & ISO AUDIT LOGS
     // =========================================================================
     function renderAdminModule() {
+      const adminTabs = `
+        <div role="tablist" aria-label="Admin data views" class="flex gap-1 border-b border-slate-200">
+          <button role="tab" aria-selected="${state.adminView === 'master'}" onclick="state.adminView='master'; state.searchQuery=''; renderApp()" class="px-4 py-2 text-sm font-semibold border-b-2 ${state.adminView === 'master' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'}">Master Data</button>
+          <button role="tab" aria-selected="${state.adminView === 'all'}" onclick="state.adminView='all'; state.searchQuery=''; renderApp()" class="px-4 py-2 text-sm font-semibold border-b-2 ${state.adminView === 'all' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'}">Show All</button>
+        </div>`;
+
+      if (state.adminView === 'all') {
+        const employees = state.employees
+          .filter(e => textMatch(state.searchQuery, [e.id, e.name, e.dept, e.title, e.contactNo, e.email]))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return `
+          <div>
+            <h1 class="text-2xl font-bold text-slate-900">Admin &amp; Master Data</h1>
+            <p class="text-sm text-slate-500 mt-0.5">Complete employee directory</p>
+          </div>
+          ${adminTabs}
+          <div class="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row gap-3 items-center justify-between">
+            ${searchInput('Search Employee No., name, department, designation, contact or email...')}
+            <span class="text-xs text-slate-500">Showing <strong>${employees.length}</strong> employee(s).</span>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[900px] text-left border-collapse text-sm">
+                <thead><tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
+                  <th class="py-3 px-4">Employee No.</th><th class="py-3 px-4">Name</th><th class="py-3 px-4">Department</th><th class="py-3 px-4">Designation</th><th class="py-3 px-4">Contact No.</th><th class="py-3 px-4">Email ID</th>
+                </tr></thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${employees.length ? employees.map(e => `<tr class="hover:bg-slate-50"><td class="py-3 px-4 font-mono text-xs font-semibold">${esc(e.id)}</td><td class="py-3 px-4 font-medium">${esc(e.name)}</td><td class="py-3 px-4">${esc(e.dept)}</td><td class="py-3 px-4">${esc(e.title || '—')}</td><td class="py-3 px-4">${esc(e.contactNo || '—')}</td><td class="py-3 px-4">${esc(e.email || '—')}</td></tr>`).join('') : '<tr><td colspan="6" class="py-8 text-center text-sm text-slate-400">No employees found.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>`;
+      }
+
       return `
         <div>
-          <h1 class="text-2xl font-bold text-slate-900">Super Admin Control Center</h1>
+          <h1 class="text-2xl font-bold text-slate-900">Admin &amp; Master Data</h1>
           <p class="text-sm text-slate-500 mt-0.5">Configure Competency Logic rules, Master Training Topics, and Department Heads</p>
+        </div>
+        ${adminTabs}
+
+        <div class="flex flex-wrap gap-2">
+          <button onclick="openAddTopicModal()" class="px-3.5 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">+ Add Master Topic</button>
+          <button onclick="openNewDepartmentModal()" class="px-3.5 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Department</button>
+          <button onclick="openNewEmployeeModal()" class="px-3.5 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Employee</button>
+          <button onclick="openMailListModal('')" class="px-3.5 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Recipients</button>
         </div>
 
         <!-- Business Rule Toggle Card -->
@@ -1181,7 +1244,6 @@
         <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
           <div class="flex items-center justify-between">
             <h2 class="text-base font-bold text-slate-900">Master Training Topics (${state.masterTopics.length})</h2>
-            <button onclick="openAddTopicModal()" class="px-3.5 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-semibold hover:bg-indigo-700">+ Add Master Topic</button>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left border-collapse text-sm">
@@ -1621,7 +1683,7 @@ app.listen(process.env.PORT || 3000);
     };
 
     // =========================================================================
-    // 12c. COMPETENCY MAPPING (sortable, Employee No., add employee, admin edit)
+    // 12c. COMPETENCY MAPPING (sortable, Employee No., admin score edit)
     // =========================================================================
     function renderCompetencyModule() {
       const user = getCurrentUser();
@@ -1644,8 +1706,6 @@ app.listen(process.env.PORT || 3000);
           </div>
           <div class="flex flex-nowrap gap-2 overflow-x-auto pb-1">
             <button type="button" onclick="exportCompetencyCSV()" class="shrink-0 whitespace-nowrap px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50">Export Excel</button>
-            ${isAdmin ? `<button type="button" onclick="openNewDepartmentModal()" class="shrink-0 whitespace-nowrap px-4 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Department</button>` : ''}
-            <button type="button" onclick="openNewEmployeeModal()" class="shrink-0 whitespace-nowrap px-4 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-lg text-sm font-semibold hover:bg-indigo-50">+ Add Employee</button>
             <button type="button" onclick="openNewCompetencyModal()" class="shrink-0 whitespace-nowrap px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 shadow-sm">+ Map Competency</button>
           </div>
         </div>
@@ -1719,11 +1779,12 @@ app.listen(process.env.PORT || 3000);
 
     function openNewDepartmentModal() {
       if (getCurrentUser().role !== 'SUPER_ADMIN') { showToast('Not Permitted', 'Only the Super Admin can add departments.', 'warning'); return; }
-      openModal('Add New Department (Super Admin)', `
+      openModal('Add Departments (Super Admin)', `
         <form onsubmit="submitNewDepartment(event)" class="space-y-4">
           <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">Department Name *</label>
-            <input id="nd-name" type="text" required maxlength="120" placeholder="e.g., Finance & Accounts" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Department Names *</label>
+            <textarea id="nd-name" rows="3" required placeholder="add multiple departments separated by comma." class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></textarea>
+            <p class="text-xs text-slate-500 mt-1">Add multiple departments separated by comma. Example: Finance, Legal, Research &amp; Development</p>
           </div>
           <div>
             <p class="text-xs font-semibold text-slate-700 mb-1">Existing departments (${state.departments.length})</p>
@@ -1732,7 +1793,7 @@ app.listen(process.env.PORT || 3000);
           <p id="nd-error" class="hidden text-xs font-medium text-rose-600"></p>
           <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
             <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700">Cancel</button>
-            <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Add Department</button>
+            <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Add Departments</button>
           </div>
         </form>
       `);
@@ -1743,22 +1804,24 @@ app.listen(process.env.PORT || 3000);
       if (getCurrentUser().role !== 'SUPER_ADMIN') return;
       const err = document.getElementById('nd-error');
       const fail = msg => { err.textContent = msg; err.classList.remove('hidden'); };
-      const name = document.getElementById('nd-name').value.trim().replace(/\s+/g, ' ');
-      if (!name) return fail('Enter a department name.');
-      const dup = state.departments.find(d => d.toLowerCase() === name.toLowerCase());
+      const names = [...new Set(document.getElementById('nd-name').value.split(',').map(name => name.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+      if (!names.length) return fail('Enter at least one department name.');
+      const tooLong = names.find(name => name.length > 120);
+      if (tooLong) return fail(`"${tooLong}" is over the 120-character limit.`);
+      const dup = names.find(name => state.departments.some(d => d.toLowerCase() === name.toLowerCase()));
       if (dup) return fail(`The department "${dup}" already exists.`);
       try {
         if (state.apiMode) {
-          await api('POST', '/api/departments', { name });
+          await api('POST', '/api/departments', { names });
           closeModal();
           await refreshAndRender();
         } else {
-          state.departments.push(name);
-          logAudit('ADD_DEPARTMENT', name, 'Department created');
+          state.departments.push(...names);
+          names.forEach(name => logAudit('ADD_DEPARTMENT', name, 'Department created'));
           closeModal();
           renderApp();
         }
-        showToast('Department Added', `${name} can now be selected when adding employees.`, 'success');
+        showToast(names.length === 1 ? 'Department Added' : 'Departments Added', `${names.length} department${names.length === 1 ? '' : 's'} can now be selected when adding employees.`, 'success');
       } catch (ex) { fail(ex.message); }
     }
 
@@ -1776,6 +1839,7 @@ app.listen(process.env.PORT || 3000);
           <td class="p-1"><input aria-label="Full Name" data-f="name" maxlength="150" class="${EMP_INPUT}" /></td>
           <td class="p-1"><select aria-label="Department" data-f="dept" class="${EMP_INPUT} bg-white">${options}</select></td>
           <td class="p-1"><input aria-label="Designation" data-f="title" maxlength="120" class="${EMP_INPUT}" /></td>
+          <td class="p-1"><input aria-label="Contact No." data-f="contactNo" maxlength="30" class="${EMP_INPUT}" /></td>
           <td class="p-1"><input aria-label="E-mail" data-f="email" type="email" maxlength="180" class="${EMP_INPUT}" />
             <p class="row-msg hidden text-[11px] font-medium text-rose-600 mt-1"></p></td>
         </tr>`;
@@ -1788,11 +1852,11 @@ app.listen(process.env.PORT || 3000);
     function openNewEmployeeModal() {
       openModal('Add New Employees', `
         <form onsubmit="submitNewEmployees(event)" novalidate class="space-y-3">
-          <p class="text-xs text-slate-500">Fill one row per employee; empty rows are ignored. An employee is rejected if the Employee No. already exists, the same name already exists in that department, or the e-mail is already in use.</p>
+          <p class="text-xs text-slate-500">Fill one row per employee; empty rows are ignored. Contact No. is optional. Employees are rejected if their Employee No., name in the department, or e-mail already exists.</p>
           <div class="overflow-x-auto">
-            <table class="w-full min-w-[760px] text-left">
+            <table class="w-full min-w-[980px] text-left">
               <thead><tr class="text-xs font-semibold text-slate-700">
-                <th class="p-1 w-[15%]">Employee No. *</th><th class="p-1 w-[20%]">Full Name *</th><th class="p-1 w-[20%]">Department *</th><th class="p-1 w-[20%]">Designation *</th><th class="p-1">E-mail *</th>
+                <th class="p-1 w-[12%]">Employee No. *</th><th class="p-1 w-[18%]">Full Name *</th><th class="p-1 w-[16%]">Department *</th><th class="p-1 w-[16%]">Designation *</th><th class="p-1 w-[15%]">Contact No.</th><th class="p-1">E-mail *</th>
               </tr></thead>
               <tbody id="ne-rows"></tbody>
             </table>
@@ -1827,20 +1891,20 @@ app.listen(process.env.PORT || 3000);
       const filled = rows.map(row => {
         note(row, '');
         const get = k => row.querySelector(`[data-f="${k}"]`).value.trim();
-        return { row, f: { empNo: get('empNo').toUpperCase(), name: get('name').replace(/\s+/g, ' '), dept: get('dept'), title: get('title'), email: get('email').toLowerCase() } };
-      }).filter(({ f }) => f.empNo || f.name || f.title || f.email); // a pre-selected department alone is an empty row
+        return { row, f: { empNo: get('empNo').toUpperCase(), name: get('name').replace(/\s+/g, ' '), dept: get('dept'), title: get('title'), contactNo: get('contactNo'), email: get('email').toLowerCase() } };
+      }).filter(({ f }) => f.empNo || f.name || f.title || f.email); // a pre-selected department and phone alone are an empty row
       if (!filled.length) return showError('Fill in at least one row.');
 
       save.disabled = true; save.textContent = 'Saving...';
       let added = 0, failed = 0;
       for (const { row, f } of filled) {
         let problem = null;
-        if (!f.empNo || !f.name || !f.dept || !f.title || !f.email) problem = 'All five columns are required.';
+        if (!f.empNo || !f.name || !f.dept || !f.title || !f.email) problem = 'All required fields must be filled; Contact No. is optional.';
         else if (!row.querySelector('[data-f="email"]').checkValidity()) problem = 'Enter a valid e-mail address.';
         if (!problem) {
           try {
             const d = state.departmentList.find(x => x.name === f.dept);
-            await api('POST', '/api/employees', { employee_code: f.empNo, full_name: f.name, email: f.email, job_title: f.title, department_id: d ? d.id : null });
+            await api('POST', '/api/employees', { employee_code: f.empNo, full_name: f.name, email: f.email, job_title: f.title, contact_no: f.contactNo, department_id: d ? d.id : null });
             row.dataset.saved = '1';
             row.querySelectorAll('input, select').forEach(el => { el.disabled = true; el.classList.add('bg-emerald-50'); });
             note(row, 'Saved', true);
@@ -1936,7 +2000,7 @@ app.listen(process.env.PORT || 3000);
         required: m => Number(m.requiredScore), actual: m => Number(m.actualScore),
         result: m => evaluateCompetencyStatus(m.requiredScore, m.actualScore).label
       });
-      exportTableToCSV('Competency_Mapping_FY26_27.csv',
+      exportTableToCSV('Competency_Mapping.csv',
         ['Employee No.', 'Employee', 'Department', 'Designation', 'Topic', 'Type', 'Required', 'Actual', 'Result'],
         rows.map(m => [m.empId, m.empName, m.dept, m.title, m.topicName, m.category, m.requiredScore, m.actualScore, evaluateCompetencyStatus(m.requiredScore, m.actualScore).label]));
     }
@@ -1945,7 +2009,8 @@ app.listen(process.env.PORT || 3000);
     // 12d. TNI PAGE (sortable, Employee No.)
     // =========================================================================
     function renderTNIModule() {
-      let records = filterByRBAC(state.tniRecords);
+      let records = filterByRBAC(state.tniRecords)
+        .filter(r => textMatch(state.searchQuery, [r.empName, r.empId, r.dept, r.topicName, r.category, r.facultyName, r.facultyOrg, r.status, r.venue]));
       if (state.filterStatus !== 'ALL') records = records.filter(r => r.status === state.filterStatus);
       records = sortRows('tni', records, {
         employee: r => r.empName, empNo: r => r.empId, topic: r => r.topicName,
@@ -1969,6 +2034,11 @@ app.listen(process.env.PORT || 3000);
             </select>
             <button onclick="openNewTNIModal()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">+ Add TNI</button>
           </div>
+        </div>
+
+        <div class="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row gap-3 items-center justify-between">
+          ${searchInput('Search employee, Employee No., department, topic, faculty or status...')}
+          <span class="text-xs text-slate-500">Showing <strong>${records.length}</strong> training need(s).</span>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -2657,7 +2727,7 @@ app.listen(process.env.PORT || 3000);
       state.departmentList = depts;
       state.departments = depts.map(d => d.name);
       state.mailLists = mlists.map(l => ({ id: l.id, name: l.name, employeeIds: l.employee_ids || [], extraEmails: l.extra_emails || [] }));
-      state.employees = emps.map(e => ({ dbId: e.id, id: e.employee_code, name: e.full_name, dept: e.department, title: e.job_title || '', email: e.email }));
+      state.employees = emps.map(e => ({ dbId: e.id, id: e.employee_code, name: e.full_name, dept: e.department, title: e.job_title || '', contactNo: e.contact_no || '', email: e.email }));
       state.masterTopics = topics.map(t => ({ dbId: t.id, id: 'TOP-' + String(t.id).padStart(2, '0'), name: t.title, category: t.category, durationHrs: t.duration_hours }));
       state.competencyMappings = comps.map(c => ({
         id: c.id, empDbId: c.employee_id, empId: c.employee_code, empName: c.employee, dept: c.department, title: c.job_title || '',
@@ -2704,19 +2774,47 @@ app.listen(process.env.PORT || 3000);
     async function apiSubmitCompetency(e) {
       e.preventDefault();
       const emp = state.employees.find(x => x.id === document.getElementById('cm-emp').value);
-      const topic = state.masterTopics.find(x => x.id === document.getElementById('cm-topic').value);
-      const req = Number(document.getElementById('cm-req').value);
-      const act = Number(document.getElementById('cm-act').value);
+      const entries = collectCompetencyEntries();
+      const error = document.getElementById('cm-error');
+      const save = document.getElementById('cm-save');
+      const fail = message => { error.textContent = message; error.classList.remove('hidden'); };
+      if (!emp) return fail('Select an employee before saving.');
+      const duplicate = entries.find((entry, index) => entries.findIndex(other => other.topicId === entry.topicId) !== index);
+      if (duplicate) return fail('Each topic can appear only once in this submission.');
+      const cycle = currentCycleLabel();
+      const alreadyMapped = entries.find(entry => {
+        const topic = state.masterTopics.find(x => x.id === entry.topicId);
+        return topic && state.competencyMappings.some(m => String(m.empDbId) === String(emp.dbId) && Number(m.topicId) === Number(topic.dbId) && m.cycle === cycle);
+      });
+      if (alreadyMapped) {
+        const topic = state.masterTopics.find(x => x.id === alreadyMapped.topicId);
+        return fail(`${emp.name} is already mapped for ${topic?.name || 'one of these topics'} in this cycle.`);
+      }
+
+      save.disabled = true;
+      save.textContent = 'Saving...';
+      error.classList.add('hidden');
       try {
-        const r = await api('POST', '/api/competencies', {
-          employee_id: emp.dbId, topic_id: topic.dbId, required_score: req, actual_score: act, cycle_label: currentCycleLabel()
+        const r = await api('POST', '/api/competencies/batch', {
+          employee_id: emp.dbId,
+          cycle_label: cycle,
+          entries: entries.map(entry => {
+            const topic = state.masterTopics.find(x => x.id === entry.topicId);
+            return { topic_id: topic.dbId, required_score: entry.requiredScore, actual_score: entry.actualScore };
+          })
         });
         closeModal();
         await refreshAndRender();
-        const ev = evaluateCompetencyStatus(req, act);
-        if (r.autoTriggeredTNI) showToast('Competency Saved & TNI Auto-Triggered', `${emp.name} scored ${act}/${req}. Added to Training Needs.`, 'warning');
-        else showToast('Competency Saved', `${emp.name}: ${ev.label}`, 'success');
-      } catch (err) { apiFail('Could not save competency', err); }
+        const autoTNI = r.results.filter(result => result.autoTriggeredTNI).length;
+        showToast('Competencies Saved', `${r.results.length} assessment${r.results.length === 1 ? '' : 's'} saved for ${emp.name}.${autoTNI ? ` ${autoTNI} Training Need(s) added.` : ''}`, autoTNI ? 'warning' : 'success');
+      } catch (err) {
+        fail(err.message || 'Could not save assessments.');
+      } finally {
+        if (document.getElementById('cm-save')) {
+          save.disabled = false;
+          save.textContent = 'Save Assessments';
+        }
+      }
     }
 
     async function apiPushToTNI(cmId) {

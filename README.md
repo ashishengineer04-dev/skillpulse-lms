@@ -59,7 +59,7 @@ Stack: static `index.html` (Tailwind CDN, vanilla JS) + Node.js/Express API (`se
 | `schema.sql`, `crypt('ChangeMe@123', ...)` | Demo password. Change it here, or after setup (see "Changing a password"). |
 | `schema.sql`, `INSERT INTO departments` and topics | Your real departments and master training topics. |
 | `server.js`, `cron.schedule(..., { timezone: 'Asia/Kolkata' })` | Your time zone if different. |
-| `server.js`, `cycle_label = 'H1 2026-27'` default | Current semi-annual cycle label. |
+| `server.js`, `currentCycleLabel()` | Current semi-annual cycle label, generated from the current date. |
 | `server.js`, `FISCAL_MONTHS` | Only if your fiscal year does not run APR to MAR. |
 | `public/index.html`, footer text | Keep or edit the copyright line. |
 
@@ -106,11 +106,16 @@ WHERE email = 'admin@administrator.com';
 ## Features added in this version
 
 - **Full-width layout** on every screen.
-- **Add Department** (Super Admin only, Competency Mapping page): new departments are available immediately in Add Employee, charts and reports. Duplicate names (any letter case) are rejected.
-- **Add Employee** (Competency Mapping page): Employee No., name, department, designation, e-mail. HODs can only add to their own department.
+- **Admin & Master Data** (Super Admin only, above Analytics & KPIs): provides Add Master Topic, Add Department, Add Employee and Add Recipients actions.
+- **Show All** tab on Admin & Master Data: searchable employee directory showing Employee No., Name, Department, Designation, Contact No. and Email ID.
+- **Multi-topic competency assessment**: Map Competency opens one employee selection with repeatable topic, required score and actual score rows. Saving creates all mappings together; duplicate topics or existing mappings are rejected.
+- Employee records include an optional contact number. Existing databases add the column automatically; older records without a saved number display a dash.
+- **Add Departments** accepts comma-separated names in one submission. Duplicate names (any letter case) are rejected. New departments are available immediately in employee forms, charts and reports.
+- **Add Employee**: Employee No., name, department, designation, e-mail. HODs can only add to their own department.
 - **No duplicate employees**: rejected if the Employee No. already exists (any letter case), if the same name already exists in that department, or if the e-mail is already used. Enforced in the page, in the API, and by unique indexes in `schema.sql`.
 - **Employee No.** column on Competency Mapping, Training Needs, Attendance, Training Register, Employee Summary, Annual Plan cards and mail queues; included in the Excel (CSV) exports.
-- **Sorting** (click a heading; ⇅ / ▲ / ▼) on Competency Mapping (including "Automated Result"), Training Needs, Attendance & Kirkpatrick, Training Register and Employee Summary. **Search** on Competency, Attendance & Kirkpatrick, Register and Summary.
+- **Sorting** (click a heading; ⇅ / ▲ / ▼) on Competency Mapping (including "Automated Result"), Training Needs, Attendance & Kirkpatrick, Training Register and Employee Summary. **Search** on Competency, Training Needs, Attendance & Kirkpatrick, Register and Summary.
+- Dashboard title and annual-plan year labels update from the current date; competency cycles use a generated current fiscal-year label.
 - **Super Admin can edit competency scores** (Edit Scores button). HODs cannot. Changes are audit-logged with old and new values. A second mapping of the same employee, topic and cycle is rejected (use Edit Scores instead).
 - **Employee Summary** page: Employee No., name, department, designation and the trainings each employee has completed.
 - **Training Register** page: all trainings filtered as Planned (pending or approved), Scheduled, Completed.
@@ -129,7 +134,7 @@ All routes except login need a bearer token.
 |---|---|
 | `POST /api/auth/login`, `GET /api/me` | everyone |
 | `GET /api/departments`, `/api/employees`, `/api/topics` | all (employees scoped by department) |
-| `POST /api/departments` | Super Admin (duplicate name returns 409) |
+| `POST /api/departments` | Super Admin (accepts `names` array or comma-separated `name`; duplicate returns 409) |
 | `POST /api/topics`, `DELETE /api/topics/:id` | Super Admin |
 | `GET /api/settings/invert-competency-logic` | all |
 | `PUT /api/settings/invert-competency-logic` | Super Admin |
@@ -154,6 +159,8 @@ All routes except login need a bearer token.
 
 - The server serves only `public/index.html` at `/`. It does not expose `server.js`, `schema.sql` or `.env`.
 - Training needs created from a competency gap start unscheduled ("Unscheduled" in the plan). Set date, faculty and venue with **Edit / Schedule**; the fiscal month follows the date.
+- A master training topic cannot be assigned to the same employee again until one year after its most recent competency mapping or training need assignment. The server enforces this for competency mapping and direct TNI creation.
+- Downloads & Document Repository shows one card per document category, with the documents in that category listed inside the card.
 - Documents: the Super Admin uploads PDFs (up to 4 MB each, stored in the database). Everyone signed in can preview and download them. The `file_data` column is added automatically to an existing database.
 - The Backend & SQL Schema tab inside the app shows a shortened reference copy of the code. The shipped `server.js` and `schema.sql` are the source of truth.
 

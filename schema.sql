@@ -10,7 +10,7 @@ DROP TYPE IF EXISTS training_category CASCADE;
 DROP TYPE IF EXISTS tni_status CASCADE;
 DROP TYPE IF EXISTS faculty_type CASCADE;
 
-CREATE TYPE user_role         AS ENUM ('SUPER_ADMIN', 'HOD');
+CREATE TYPE user_role         AS ENUM ('SUPER_ADMIN', 'HOD','Admin');
 CREATE TYPE training_category AS ENUM ('Technical', 'Behavioral', 'General');
 CREATE TYPE tni_status        AS ENUM ('Pending Approval', 'Approved for Annual Plan', 'Scheduled', 'Completed');
 CREATE TYPE faculty_type      AS ENUM ('Internal', 'External');
@@ -160,7 +160,7 @@ CREATE TRIGGER trg_audit_logs_immutable
 -- Seed data
 -- =====================================================================
 INSERT INTO departments (name) VALUES
-  ('Engineering'), ('Operations'), ('Quality Assurance'), ('Human Resources'), ('Sales & Marketing');
+  ('Engineering'), ('Operations'), ('Quality Assurance'), ('Human Resources'), ('Sales & Marketing'), ('Administration');
 
 INSERT INTO master_training_topics (title, category, duration_hours) VALUES
   ('Cloud Native Microservices & Kubernetes',            'Technical',  16),
@@ -180,13 +180,35 @@ INSERT INTO employees (employee_code, full_name, email, job_title, department_id
   ('EMP-401', 'Neha Gupta',      'neha.g@enterprise.com',   'Enterprise Account Manager', (SELECT id FROM departments WHERE name='Sales & Marketing'));
 
 -- Demo logins. Password for all three is:  ChangeMe@123   (CHANGE IMMEDIATELY)
-INSERT INTO users (employee_code, full_name, email, password_hash, role, department_id, job_title) VALUES
-  ('U001', 'Admin', 'admin@administrator.com',  crypt('AshishAsb@123', gen_salt('bf', 10)), 'SUPER_ADMIN', NULL,
-     'VP - HR & L&D Head'),
-  ('U002', 'Rajesh Sharma',   'rajesh.s@enterprise.com',  crypt('ChangeMe@123', gen_salt('bf', 10)), 'HOD',
-     (SELECT id FROM departments WHERE name='Engineering'), 'Head of Engineering'),
-  ('U003', 'Priya Nair',      'priya.n@enterprise.com',   crypt('ChangeMe@123', gen_salt('bf', 10)), 'HOD',
-     (SELECT id FROM departments WHERE name='Operations'),  'Head of Operations');
+INSERT INTO users (employee_code, full_name, email, password_hash, role, department_id, job_title) 
+VALUES 
+  (
+    'U001', 
+    'Admin', 
+    'admin@administrator.com', 
+    crypt('Admin123123', gen_salt('bf', 10)), 
+    'Admin', 
+    (SELECT id FROM departments WHERE name = 'Administration'), 
+    'Admin'
+  ),
+  (
+    'U002', 
+    'Rajesh Sharma', 
+    'rajesh.s@enterprise.com', 
+    crypt('ChangeMe@123', gen_salt('bf', 10)), 
+    'HOD', 
+    (SELECT id FROM departments WHERE name = 'Engineering'), 
+    'Head of Engineering'
+  ),
+  (
+    'U003', 
+    'Priya Nair', 
+    'priya.n@enterprise.com', 
+    crypt('ChangeMe@123', gen_salt('bf', 10)), 
+    'HOD', 
+    (SELECT id FROM departments WHERE name = 'Operations'), 
+    'Head of Operations'
+  );
 
 INSERT INTO system_settings (key, value) VALUES
   ('invert_competency_logic', '{"enabled": false}');

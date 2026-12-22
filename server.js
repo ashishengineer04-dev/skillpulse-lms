@@ -250,6 +250,20 @@ app.get('/api/departments', authenticate(), wrap(async (_req, res) => {
   res.json((await pool.query('SELECT id, name FROM departments ORDER BY name')).rows);
 }));
 
+app.delete('/api/departments/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid department id' });
+  const department = (await pool.query('SELECT id, name FROM departments WHERE id=$1', [id])).rows[0];
+  if (!department) return res.status(404).json({ error: 'Department not found' });
+  const usage = await pool.query(
+    `SELECT EXISTS(SELECT 1 FROM employees WHERE department_id=$1)
+          OR EXISTS(SELECT 1 FROM users WHERE department_id=$1) AS in_use`, [id]);
+  if (usage.rows[0].in_use) return res.status(409).json({ error: 'This department is assigned to an employee or user. Reassign them before deleting it.' });
+  await pool.query('DELETE FROM departments WHERE id=$1', [id]);
+  await audit(req.user, 'DELETE_DEPARTMENT', department.name);
+  res.json({ deleted: true, id });
+}));
+
 let employeeContactColumnReady;
 const ensureEmployeeContactColumn = () => (employeeContactColumnReady ??= pool
   .query('ALTER TABLE employees ADD COLUMN IF NOT EXISTS contact_no VARCHAR(30)')
@@ -311,6 +325,60 @@ app.post('/api/employees', authenticate(), wrap(async (req, res) => {
   }
   await audit(req.user, 'ADD_EMPLOYEE', `${full_name} (${employee_code})`, { department: dept.name, job_title });
   res.status(201).json({ ...row, department: dept.name });
+}));
+
+app.put('/api/employees/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  await ensureEmployeeContactColumn();
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid employee id' });
+  const employee_code = cleanText(req.body?.employee_code).toUpperCase();
+  const full_name = cleanText(req.body?.full_name);
+  const email = cleanText(req.body?.email).toLowerCase();
+  const job_title = cleanText(req.body?.job_title) || null;
+  const contact_no = cleanText(req.body?.contact_no) || null;
+  const department_id = Number(req.body?.department_id);
+  if (!employee_code || !full_name || !email) return res.status(400).json({ error: 'Employee No., name and e-mail are required' });
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid e-mail address' });
+  if (contact_no && contact_no.length > 30) return res.status(400).json({ error: 'Contact number must be 30 characters or fewer' });
+  const current = (await pool.query('SELECT id FROM employees WHERE id=$1', [id])).rows[0];
+  if (!current) return res.status(404).json({ error: 'Employee not found' });
+  const department = (await pool.query('SELECT id, name FROM departments WHERE id=$1', [department_id])).rows[0];
+  if (!department) return res.status(400).json({ error: 'Select a valid department' });
+  const duplicate = (await pool.query(
+    `SELECT employee_code, full_name, email,
+            upper(employee_code)=upper($2) AS same_code,
+            lower(full_name)=lower($3) AND department_id=$5 AS same_person,
+            lower(email)=lower($4) AS same_email
+       FROM employees WHERE id<>$1 AND (upper(employee_code)=upper($2)
+          OR (lower(full_name)=lower($3) AND department_id=$5) OR lower(email)=lower($4)) LIMIT 1`,
+    [id, employee_code, full_name, email, department_id])).rows[0];
+  if (duplicate) {
+    const message = duplicate.same_code ? `Employee No. ${duplicate.employee_code} already exists.`
+      : duplicate.same_person ? `${duplicate.full_name} already exists in this department.`
+      : `The e-mail ${duplicate.email} is already used by another employee.`;
+    return res.status(409).json({ error: message });
+  }
+  try {
+    const { rows } = await pool.query(
+      `UPDATE employees SET employee_code=$2, full_name=$3, email=$4, job_title=$5, department_id=$6, contact_no=$7
+        WHERE id=$1 RETURNING id, employee_code, full_name, email, job_title, department_id, contact_no`,
+      [id, employee_code, full_name, email, job_title, department_id, contact_no]);
+    await audit(req.user, 'UPDATE_EMPLOYEE', `${full_name} (${employee_code})`, { department: department.name });
+    res.json({ ...rows[0], department: department.name });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Employee No. or e-mail already exists.' });
+    throw err;
+  }
+}));
+
+app.delete('/api/employees/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid employee id' });
+  const { rows } = await pool.query(
+    'DELETE FROM employees WHERE id=$1 RETURNING id, employee_code, full_name', [id]);
+  if (!rows[0]) return res.status(404).json({ error: 'Employee not found' });
+  await audit(req.user, 'DELETE_EMPLOYEE', `${rows[0].full_name} (${rows[0].employee_code})`);
+  res.json({ deleted: true, id });
 }));
 
 app.get('/api/topics', authenticate(), wrap(async (_req, res) => {
@@ -818,6 +886,16 @@ app.put('/api/documents/:id/file', authenticate(['SUPER_ADMIN']), pdfBody, wrap(
   if (!rows[0]) return res.status(404).json({ error: 'Document not found' });
   await audit(req.user, 'ATTACH_DOCUMENT_FILE', rows[0].title);
   res.status(204).end();
+}));
+
+app.delete('/api/documents/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid document id' });
+  const { rows } = await pool.query(
+    'DELETE FROM documents WHERE id=$1 RETURNING title, category, file_name', [id]);
+  if (!rows[0]) return res.status(404).json({ error: 'Document not found' });
+  await audit(req.user, 'DELETE_DOCUMENT', rows[0].title, { category: rows[0].category, file_name: rows[0].file_name });
+  res.json({ deleted: true, id });
 }));
 
 app.get('/api/documents/:id/file', authenticate(), wrap(async (req, res) => {

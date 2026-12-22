@@ -131,13 +131,17 @@
 
     const state = {
       apiMode: true,
-      sort: {},
+      sort: {
+        'admin-all': { key: 'name', dir: 'asc' },
+        'admin-topics': { key: 'name', dir: 'asc' }
+      },
       regFilter: 'ALL',
       departmentList: [],
       mailLists: [],
       token: null,
       currentRole: 'API',
       activeTab: 'dashboard',
+      annualFiscalYear: null,
       adminView: 'master',
       invertCompetencyLogic: false, // Admin toggle for competency rule
       searchQuery: '',
@@ -399,6 +403,12 @@
         const pct = dMaps.length ? Math.round((gaps / dMaps.length) * 100) : 0;
         return { dept, total: dMaps.length, gaps, pct };
       });
+      const deptTrainingRows = visibleDepts.map(dept => {
+        const dTnis = tnis.filter(t => t.dept === dept);
+        const completed = dTnis.filter(t => t.status === 'Completed').length;
+        return { dept, total: dTnis.length, completed };
+      });
+      const maxDeptCompleted = Math.max(0, ...deptTrainingRows.map(row => row.completed));
 
       return `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -471,6 +481,25 @@
                   </div>
                 </div>
               `).join('')}
+            </div>
+          </div>
+
+          <!-- Department-wise Completed Trainings KPI -->
+          <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+            <h2 class="text-base font-bold text-slate-800">Department-Wise No. of Trainings Completed</h2>
+            <p class="text-xs text-slate-500 mb-4">Count of completed trainings for each department</p>
+            <div class="space-y-4">
+              ${deptTrainingRows.length ? deptTrainingRows.map(d => `
+                <div>
+                  <div class="flex justify-between text-xs font-medium mb-1 gap-3">
+                    <span class="text-slate-700 font-semibold">${esc(d.dept)}</span>
+                    <span class="text-slate-500 whitespace-nowrap">${d.completed} Completed / ${d.total} Total</span>
+                  </div>
+                  <div class="w-full bg-slate-100 h-3 rounded-full overflow-hidden">
+                    <div class="bg-emerald-500 h-full rounded-full transition-all" style="width: ${maxDeptCompleted ? Math.round((d.completed / maxDeptCompleted) * 100) : 0}%"></div>
+                  </div>
+                </div>
+              `).join('') : '<p class="text-sm text-slate-400">No department data available.</p>'}
             </div>
           </div>
 
@@ -854,30 +883,78 @@
     // =========================================================================
     // 6. ANNUAL TRAINING PLAN (FISCAL YEAR CALENDAR: APR – MAR)
     // =========================================================================
+    function currentFiscalYearStart() {
+      const now = new Date();
+      return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    }
+
+    function recordFiscalYearStart(record, fallbackYear) {
+      if (record.scheduledDate) {
+        const parts = String(record.scheduledDate).slice(0, 10).split('-').map(Number);
+        if (parts.length === 3 && parts[0] && parts[1]) return parts[1] >= 4 ? parts[0] : parts[0] - 1;
+      }
+      const cycle = String(record.cycle || '').match(/(\d{4})\s*[-–]\s*(\d{2,4})/);
+      if (cycle) return Number(cycle[1]);
+      return fallbackYear;
+    }
+
+    function annualPlanRecords(fiscalYearStart, records = filterByRBAC(state.tniRecords)) {
+      const currentYear = currentFiscalYearStart();
+      return records.filter(record => recordFiscalYearStart(record, currentYear) === fiscalYearStart);
+    }
+
+    function shiftAnnualFiscalYear(offset) {
+      const baseYear = Number.isInteger(state.annualFiscalYear) ? state.annualFiscalYear : currentFiscalYearStart();
+      state.annualFiscalYear = baseYear + offset;
+      renderApp();
+    }
+
+    function selectAnnualFiscalYear(value) {
+      const year = Number(value);
+      if (!Number.isInteger(year)) return;
+      state.annualFiscalYear = year;
+      renderApp();
+    }
+
     function renderAnnualCalendar() {
       const records = filterByRBAC(state.tniRecords);
-      const now = new Date();
-      const fiscalYearStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+      const currentYear = currentFiscalYearStart();
+      const fiscalYearStart = Number.isInteger(state.annualFiscalYear) ? state.annualFiscalYear : currentYear;
+      state.annualFiscalYear = fiscalYearStart;
+      const recordYears = records.map(record => recordFiscalYearStart(record, currentYear));
+      const firstFiscalYear = Math.min(currentYear - 5, fiscalYearStart, ...recordYears);
+      const lastFiscalYear = Math.max(currentYear + 5, fiscalYearStart, ...recordYears);
+      const yearOptions = Array.from({ length: lastFiscalYear - firstFiscalYear + 1 }, (_, index) => firstFiscalYear + index);
+      const yearLabel = year => `${year}-${String(year + 1).slice(-2)}`;
+      const yearRecords = annualPlanRecords(fiscalYearStart, records);
 
       return `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 class="text-2xl font-bold text-slate-900">Annual Training Plan (Fiscal Year APR–MAR)</h1>
-            <p class="text-sm text-slate-500 mt-0.5">12-month fiscal matrix for ${fiscalYearStart}–${fiscalYearStart + 1}, displaying scheduled training by month, department, and faculty</p>
+            <h1 class="text-2xl font-bold text-slate-900">Annual Training Plan · Fiscal Year ${yearLabel(fiscalYearStart)}</h1>
+            <p class="text-sm text-slate-500 mt-0.5">12-month APR–MAR calendar showing training for the selected fiscal year</p>
           </div>
-          <button onclick="exportAnnualPlanCSV()" class="px-4 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50">Export Annual Matrix</button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="shiftAnnualFiscalYear(-1)" class="px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-semibold text-slate-700 hover:bg-slate-50">‹ Show Previous Fiscal Year</button>
+            <label class="sr-only" for="annual-fiscal-year">Select fiscal year</label>
+            <select id="annual-fiscal-year" aria-label="Select fiscal year" onchange="selectAnnualFiscalYear(this.value)" class="px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700">
+              ${yearOptions.map(year => `<option value="${year}" ${year === fiscalYearStart ? 'selected' : ''}>Fiscal Year - ${yearLabel(year)}</option>`).join('')}
+            </select>
+            <button type="button" onclick="shiftAnnualFiscalYear(1)" class="px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-semibold text-slate-700 hover:bg-slate-50">Show Next Fiscal Year ›</button>
+            <button onclick="exportAnnualPlanCSV()" class="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">Export Annual Matrix</button>
+          </div>
         </div>
 
         <!-- 12-Month Fiscal Grid -->
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           ${FISCAL_MONTHS.map((month, idx) => {
-            const yearLabel = idx < 9 ? fiscalYearStart : fiscalYearStart + 1;
-            const monthSessions = records.filter(r => r.month === month);
+            const calendarYear = idx < 9 ? fiscalYearStart : fiscalYearStart + 1;
+            const monthSessions = yearRecords.filter(r => r.month === month);
             return `
               <div class="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
                 <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                   <div>
-                    <span class="font-bold text-sm text-indigo-700">${month} ${yearLabel}</span>
+                    <span class="font-bold text-sm text-indigo-700">${month} ${calendarYear}</span>
                     <span class="text-[11px] text-slate-400 ml-1">Q${Math.floor(idx/3)+1}</span>
                   </div>
                   <span class="text-xs font-semibold px-2 py-0.5 rounded-full ${monthSessions.length ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200/70 text-slate-500'}">
@@ -1055,6 +1132,7 @@
                         ${isAdmin ? `<label class="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer">${doc.hasFile ? 'Replace PDF' : 'Attach PDF'}<input type="file" accept="application/pdf,.pdf" class="sr-only" onchange="attachPdf('${doc.id}', this)" /></label>` : ''}
                         <button onclick="previewDocument('${doc.id}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">Preview</button>
                         <button onclick="downloadDocument('${doc.id}')" class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold">Download</button>
+                        ${isAdmin ? `<button type="button" onclick="deleteDocument('${doc.id}')" class="px-2.5 py-1.5 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-xs font-semibold">Delete</button>` : ''}
                       </div>
                     </article>
                   `).join('') : '<p class="p-5 text-sm text-slate-400">No documents uploaded in this category yet.</p>'}
@@ -1138,6 +1216,21 @@
       } catch (ex) { apiFail('Could not upload document', ex); }
     }
 
+    async function deleteDocument(docId) {
+      if (getCurrentUser().role !== 'SUPER_ADMIN') return;
+      const doc = state.documents.find(item => String(item.id) === String(docId));
+      if (!doc || !confirm(`Delete "${doc.title}" from ${doc.category}? The uploaded file will also be removed.`)) return;
+      try {
+        if (state.apiMode) await api('DELETE', '/api/documents/' + encodeURIComponent(doc.id));
+        else {
+          state.documents = state.documents.filter(item => String(item.id) !== String(doc.id));
+          logAudit('DELETE_DOCUMENT', doc.title, `Category=${doc.category}`);
+        }
+        await refreshAndRender();
+        showToast('Document Deleted', `${doc.title} and its uploaded file were removed.`, 'warning');
+      } catch (ex) { apiFail('Could not delete document', ex); }
+    }
+
     function openUploadDocModal() {
       openModal('Upload Supporting Document (Super Admin)', `
         <form onsubmit="apiSubmitDoc(event)" class="space-y-4">
@@ -1177,6 +1270,9 @@
     // 10. SUPER ADMIN SETTINGS, MASTER TOPICS & ISO AUDIT LOGS
     // =========================================================================
     function renderAdminModule() {
+      const masterTopics = sortRows('admin-topics', state.masterTopics, {
+        id: t => Number(t.id), name: t => t.name, category: t => t.category, duration: t => Number(t.durationHrs)
+      });
       const adminTabs = `
         <div role="tablist" aria-label="Admin data views" class="flex gap-1 border-b border-slate-200">
           <button role="tab" aria-selected="${state.adminView === 'master'}" onclick="state.adminView='master'; state.searchQuery=''; renderApp()" class="px-4 py-2 text-sm font-semibold border-b-2 ${state.adminView === 'master' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'}">Master Data</button>
@@ -1184,9 +1280,11 @@
         </div>`;
 
       if (state.adminView === 'all') {
-        const employees = state.employees
-          .filter(e => textMatch(state.searchQuery, [e.id, e.name, e.dept, e.title, e.contactNo, e.email]))
-          .sort((a, b) => a.name.localeCompare(b.name));
+        const employees = sortRows('admin-all',
+          state.employees.filter(e => textMatch(state.searchQuery, [e.id, e.name, e.dept, e.title, e.contactNo, e.email])), {
+            employeeNo: e => e.id, name: e => e.name, department: e => e.dept,
+            designation: e => e.title, contact: e => e.contactNo, email: e => e.email
+          });
         return `
           <div>
             <h1 class="text-2xl font-bold text-slate-900">Admin &amp; Master Data</h1>
@@ -1201,10 +1299,10 @@
             <div class="overflow-x-auto">
               <table class="w-full min-w-[900px] text-left border-collapse text-sm">
                 <thead><tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
-                  <th class="py-3 px-4">Employee No.</th><th class="py-3 px-4">Name</th><th class="py-3 px-4">Department</th><th class="py-3 px-4">Designation</th><th class="py-3 px-4">Contact No.</th><th class="py-3 px-4">Email ID</th>
+                  ${thSort('admin-all', 'employeeNo', 'Employee No.')}${thSort('admin-all', 'name', 'Name')}${thSort('admin-all', 'department', 'Department')}${thSort('admin-all', 'designation', 'Designation')}${thSort('admin-all', 'contact', 'Contact No.')}${thSort('admin-all', 'email', 'Email ID')}<th class="py-3.5 px-4">Action</th>
                 </tr></thead>
                 <tbody class="divide-y divide-slate-100">
-                  ${employees.length ? employees.map(e => `<tr class="hover:bg-slate-50"><td class="py-3 px-4 font-mono text-xs font-semibold">${esc(e.id)}</td><td class="py-3 px-4 font-medium">${esc(e.name)}</td><td class="py-3 px-4">${esc(e.dept)}</td><td class="py-3 px-4">${esc(e.title || '—')}</td><td class="py-3 px-4">${esc(e.contactNo || '—')}</td><td class="py-3 px-4">${esc(e.email || '—')}</td></tr>`).join('') : '<tr><td colspan="6" class="py-8 text-center text-sm text-slate-400">No employees found.</td></tr>'}
+                  ${employees.length ? employees.map(e => `<tr class="hover:bg-slate-50"><td class="py-3 px-4 font-mono text-xs font-semibold">${esc(e.id)}</td><td class="py-3 px-4 font-medium">${esc(e.name)}</td><td class="py-3 px-4">${esc(e.dept)}</td><td class="py-3 px-4">${esc(e.title || '—')}</td><td class="py-3 px-4">${esc(e.contactNo || '—')}</td><td class="py-3 px-4">${esc(e.email || '—')}</td><td class="py-3 px-4"><div class="flex items-center gap-2"><button type="button" onclick="openEditEmployeeModal('${encodeURIComponent(String(empKey(e)))}')" class="px-2.5 py-1 text-xs font-semibold text-indigo-700 border border-indigo-200 rounded-md hover:bg-indigo-50">Update</button><button type="button" onclick="deleteEmployee('${encodeURIComponent(String(empKey(e)))}')" class="px-2.5 py-1 text-xs font-semibold text-rose-700 border border-rose-200 rounded-md hover:bg-rose-50">Delete</button></div></td></tr>`).join('') : '<tr><td colspan="7" class="py-8 text-center text-sm text-slate-400">No employees found.</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -1249,15 +1347,15 @@
             <table class="w-full text-left border-collapse text-sm">
               <thead>
                 <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
-                  <th class="py-2.5 px-3">ID</th>
-                  <th class="py-2.5 px-3">Topic Name</th>
-                  <th class="py-2.5 px-3">Category</th>
-                  <th class="py-2.5 px-3">Duration</th>
+                  ${thSort('admin-topics', 'id', 'ID')}
+                  ${thSort('admin-topics', 'name', 'Topic Name')}
+                  ${thSort('admin-topics', 'category', 'Category')}
+                  ${thSort('admin-topics', 'duration', 'Duration')}
                   <th class="py-2.5 px-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
-                ${state.masterTopics.map(t => `
+                ${masterTopics.map(t => `
                   <tr>
                     <td class="py-2.5 px-3 font-mono text-xs text-slate-500">${t.id}</td>
                     <td class="py-2.5 px-3 font-medium text-slate-800">${t.name}</td>
@@ -1788,7 +1886,7 @@ app.listen(process.env.PORT || 3000);
           </div>
           <div>
             <p class="text-xs font-semibold text-slate-700 mb-1">Existing departments (${state.departments.length})</p>
-            <div class="flex flex-wrap gap-1.5">${state.departments.map(d => `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-xs font-medium">${esc(d)}</span>`).join('')}</div>
+            <div class="flex flex-wrap gap-1.5">${state.departments.map(d => `<span class="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded bg-slate-100 text-slate-600 text-xs font-medium">${esc(d)}<button type="button" aria-label="Delete ${esc(d)}" title="Delete ${esc(d)}" onclick="deleteDepartment(decodeURIComponent('${encodeURIComponent(String(state.departmentList.find(item => item.name === d)?.id ?? d))}'))" class="w-5 h-5 rounded text-slate-500 hover:bg-rose-100 hover:text-rose-700 text-sm leading-none">×</button></span>`).join('')}</div>
           </div>
           <p id="nd-error" class="hidden text-xs font-medium text-rose-600"></p>
           <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
@@ -1823,6 +1921,28 @@ app.listen(process.env.PORT || 3000);
         }
         showToast(names.length === 1 ? 'Department Added' : 'Departments Added', `${names.length} department${names.length === 1 ? '' : 's'} can now be selected when adding employees.`, 'success');
       } catch (ex) { fail(ex.message); }
+    }
+
+    async function deleteDepartment(value) {
+      if (getCurrentUser().role !== 'SUPER_ADMIN') return;
+      const department = state.apiMode
+        ? state.departmentList.find(item => String(item.id) === String(value))
+        : { id: value, name: String(value) };
+      if (!department || !confirm(`Delete department "${department.name}"? It can only be deleted when no employee or user is assigned to it.`)) return;
+      try {
+        if (state.apiMode) await api('DELETE', '/api/departments/' + encodeURIComponent(department.id));
+        else {
+          if (state.employees.some(employee => employee.dept === department.name)) {
+            throw new Error('This department is assigned to an employee. Reassign them before deleting it.');
+          }
+          state.departments = state.departments.filter(name => name !== department.name);
+          state.departmentList = state.departmentList.filter(item => item.name !== department.name);
+          logAudit('DELETE_DEPARTMENT', department.name, 'Department deleted');
+        }
+        closeModal();
+        await refreshAndRender();
+        showToast('Department Deleted', `${department.name} was removed.`, 'warning');
+      } catch (ex) { showToast('Could not delete department', ex.message, 'warning'); }
     }
 
     const EMP_ROWS = 10;
@@ -1924,6 +2044,84 @@ app.listen(process.env.PORT || 3000);
       }
       if (failed) showError(`${failed} row${failed > 1 ? 's were' : ' was'} not saved. Correct the marked rows and save again.`);
       else closeModal();
+    }
+
+    function openEditEmployeeModal(employeeKey) {
+      if (getCurrentUser().role !== 'SUPER_ADMIN') return;
+      const key = decodeURIComponent(employeeKey);
+      const employee = state.employees.find(item => String(empKey(item)) === key);
+      if (!employee) return;
+      const departmentOptions = state.departments.map(name => {
+        const department = state.departmentList.find(item => item.name === name);
+        const value = state.apiMode ? department?.id : name;
+        return `<option value="${esc(value)}" ${name === employee.dept ? 'selected' : ''}>${esc(name)}</option>`;
+      }).join('');
+      openModal('Update Employee', `
+        <form onsubmit="saveEmployeeEdit(event, '${encodeURIComponent(key)}')" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div><label class="block text-xs font-semibold text-slate-700 mb-1">Employee No. *</label><input id="ee-code" required maxlength="30" value="${esc(employee.id)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" /></div>
+            <div><label class="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label><input id="ee-name" required maxlength="150" value="${esc(employee.name)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" /></div>
+            <div><label class="block text-xs font-semibold text-slate-700 mb-1">Department *</label><select id="ee-dept" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">${departmentOptions}</select></div>
+            <div><label class="block text-xs font-semibold text-slate-700 mb-1">Designation *</label><input id="ee-title" required maxlength="120" value="${esc(employee.title)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" /></div>
+            <div><label class="block text-xs font-semibold text-slate-700 mb-1">Contact No.</label><input id="ee-contact" maxlength="30" value="${esc(employee.contactNo)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" /></div>
+            <div><label class="block text-xs font-semibold text-slate-700 mb-1">Email ID *</label><input id="ee-email" type="email" required maxlength="180" value="${esc(employee.email)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" /></div>
+          </div>
+          <p id="ee-error" class="hidden text-xs font-medium text-rose-600"></p>
+          <div class="pt-3 flex justify-end gap-2 border-t border-slate-100"><button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm">Cancel</button><button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold">Save Changes</button></div>
+        </form>`);
+    }
+
+    async function saveEmployeeEdit(event, encodedKey) {
+      event.preventDefault();
+      const key = decodeURIComponent(encodedKey);
+      const employee = state.employees.find(item => String(empKey(item)) === key);
+      if (!employee) return;
+      const error = document.getElementById('ee-error');
+      const fail = message => { error.textContent = message; error.classList.remove('hidden'); };
+      const code = document.getElementById('ee-code').value.trim().toUpperCase();
+      const name = document.getElementById('ee-name').value.trim().replace(/\s+/g, ' ');
+      const deptValue = document.getElementById('ee-dept').value;
+      const dept = state.apiMode ? state.departmentList.find(item => String(item.id) === deptValue) : { name: deptValue };
+      const title = document.getElementById('ee-title').value.trim();
+      const contactNo = document.getElementById('ee-contact').value.trim();
+      const email = document.getElementById('ee-email').value.trim().toLowerCase();
+      if (!dept) return fail('Select a valid department.');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('Enter a valid e-mail address.');
+      const duplicate = state.employees.find(item => item !== employee &&
+        (String(item.id).toLowerCase() === code.toLowerCase() || String(item.email || '').toLowerCase() === email ||
+          (String(item.name).toLowerCase() === name.toLowerCase() && String(item.dept).toLowerCase() === dept.name.toLowerCase())));
+      if (duplicate) return fail(`Employee No., e-mail, or name in department already belongs to ${duplicate.name}.`);
+      try {
+        if (state.apiMode) {
+          await api('PUT', '/api/employees/' + encodeURIComponent(key), {
+            employee_code: code, full_name: name, email, job_title: title, contact_no: contactNo, department_id: dept.id
+          });
+        } else {
+          Object.assign(employee, { id: code, name, email, dept: dept.name, title, contactNo });
+        }
+        closeModal();
+        await refreshAndRender();
+        showToast('Employee Updated', `${name}'s details were saved.`, 'success');
+      } catch (ex) { fail(ex.message); }
+    }
+
+    async function deleteEmployee(encodedKey) {
+      if (getCurrentUser().role !== 'SUPER_ADMIN') return;
+      const key = decodeURIComponent(encodedKey);
+      const employee = state.employees.find(item => String(empKey(item)) === key);
+      if (!employee || !confirm(`Delete ${employee.name} (${employee.id})? Their competency and training records will also be deleted.`)) return;
+      try {
+        if (state.apiMode) await api('DELETE', '/api/employees/' + encodeURIComponent(key));
+        else {
+          state.employees = state.employees.filter(item => item !== employee);
+          state.competencyMappings = state.competencyMappings.filter(item => String(item.empDbId ?? item.empId) !== key);
+          state.tniRecords = state.tniRecords.filter(item => String(item.empDbId ?? item.empId) !== key);
+          state.mailLists.forEach(list => { list.employeeIds = list.employeeIds.filter(id => String(id) !== key); });
+          logAudit('DELETE_EMPLOYEE', `${employee.name} (${employee.id})`, 'Employee and linked training records deleted');
+        }
+        await refreshAndRender();
+        showToast('Employee Deleted', `${employee.name} was removed.`, 'warning');
+      } catch (ex) { showToast('Could not delete employee', ex.message, 'warning'); }
     }
 
     function openEditCompetencyModal(cmId) {
@@ -2167,10 +2365,11 @@ app.listen(process.env.PORT || 3000);
     }
 
     function exportAnnualPlanCSV() {
-      const rows = filterByRBAC(state.tniRecords).map(r => [
+      const fiscalYearStart = Number.isInteger(state.annualFiscalYear) ? state.annualFiscalYear : currentFiscalYearStart();
+      const rows = annualPlanRecords(fiscalYearStart).map(r => [
         r.month, r.scheduledDate, r.dept, r.empId, r.empName, r.topicName, r.category, r.facultyType, r.facultyName, r.status
       ]);
-      exportTableToCSV('Annual_Training_Plan_APR_MAR.csv', ['Fiscal Month', 'Date', 'Department', 'Employee No.', 'Employee', 'Topic', 'Type', 'Faculty Type', 'Faculty', 'Status'], rows);
+      exportTableToCSV(`Annual_Training_Plan_${fiscalYearStart}-${String(fiscalYearStart + 1).slice(-2)}.csv`, ['Fiscal Month', 'Date', 'Department', 'Employee No.', 'Employee', 'Topic', 'Type', 'Faculty Type', 'Faculty', 'Status'], rows);
     }
 
     // =========================================================================
@@ -2459,10 +2658,7 @@ app.listen(process.env.PORT || 3000);
       const chosen = new Set((list ? list.employeeIds : []).map(String));
       openModal(list ? 'Edit Recipient List' : 'Create Recipient List', `
         <form onsubmit="saveMailList(event, '${list ? esc(list.id) : ''}')" class="space-y-4">
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">List Name *</label>
-            <input id="ml-name" type="text" required maxlength="120" value="${list ? esc(list.name) : ''}" placeholder="e.g., Operations HODs" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-          </div>
+          ${list ? '' : `<div><label class="block text-xs font-semibold text-slate-700 mb-1">List Name *</label><input id="ml-name" type="text" required maxlength="120" placeholder="e.g., Operations HODs" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" /></div>`}
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1">Employees</label>
             <div class="max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-2 space-y-1 custom-scrollbar">
@@ -2490,7 +2686,9 @@ app.listen(process.env.PORT || 3000);
       e.preventDefault();
       const err = document.getElementById('ml-error');
       const fail = msg => { err.textContent = msg; err.classList.remove('hidden'); };
-      const name = document.getElementById('ml-name').value.trim().replace(/\s+/g, ' ');
+      const currentList = listId ? state.mailLists.find(item => String(item.id) === String(listId)) : null;
+      const name = currentList ? currentList.name : (document.getElementById('ml-name')?.value || '').trim().replace(/\s+/g, ' ');
+      if (!name) return fail('Enter a list name.');
       const keys = [...document.querySelectorAll('input[name="ml-emp"]:checked')].map(i => i.value);
       const extra = [...new Set(document.getElementById('ml-extra').value.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
       const bad = extra.find(x => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));

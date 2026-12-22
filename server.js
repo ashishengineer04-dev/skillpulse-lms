@@ -124,7 +124,34 @@ async function findRecentTopicAssignment(db, employeeId, topicIds) {
 const oneYearRepeatMessage = (topicTitle) =>
   `"${topicTitle}" was assigned to this employee within the last year and cannot be assigned again yet.`;
 
+let auditSchemaReady;
+const ensureAuditSchema = () => (auditSchemaReady ??= pool
+  .query(`CREATE TABLE IF NOT EXISTS audit_logs (
+    id BIGSERIAL PRIMARY KEY,
+    actor_id UUID REFERENCES users(id),
+    actor_label VARCHAR(200),
+    action VARCHAR(80) NOT NULL,
+    entity_name VARCHAR(160) NOT NULL,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`)
+  .then(() => pool.query('ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_label VARCHAR(200)'))
+  .catch((err) => { auditSchemaReady = undefined; throw err; }));
+
+let mailListsSchemaReady;
+const ensureMailListsSchema = () => (mailListsSchemaReady ??= pool
+  .query(`CREATE TABLE IF NOT EXISTS mail_lists (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(120) UNIQUE NOT NULL,
+    employee_ids INT[] NOT NULL DEFAULT '{}',
+    extra_emails TEXT[] NOT NULL DEFAULT '{}',
+    created_by UUID REFERENCES users(id),
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`)
+  .catch((err) => { mailListsSchemaReady = undefined; throw err; }));
+
 async function audit(actor, action, entity, details = {}) {
+  await ensureAuditSchema();
   await pool.query(
     'INSERT INTO audit_logs (actor_id, actor_label, action, entity_name, details) VALUES ($1,$2,$3,$4,$5)',
     [actor?.id ?? null, actor ? `${actor.name} (${actor.role === 'SUPER_ADMIN' ? 'Super Admin' : 'HOD'})` : 'SYSTEM', action, entity, JSON.stringify(details)]
@@ -660,10 +687,12 @@ async function parseMailList(body) {
 }
 
 app.get('/api/mail-lists', authenticate(['SUPER_ADMIN']), wrap(async (_req, res) => {
+  await ensureMailListsSchema();
   res.json((await pool.query('SELECT id, name, employee_ids, extra_emails FROM mail_lists ORDER BY name')).rows);
 }));
 
 app.post('/api/mail-lists', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  await ensureMailListsSchema();
   const v = await parseMailList(req.body);
   if (v.error) return res.status(400).json({ error: v.error });
   try {
@@ -679,6 +708,7 @@ app.post('/api/mail-lists', authenticate(['SUPER_ADMIN']), wrap(async (req, res)
 }));
 
 app.put('/api/mail-lists/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  await ensureMailListsSchema();
   const v = await parseMailList(req.body);
   if (v.error) return res.status(400).json({ error: v.error });
   try {
@@ -695,6 +725,7 @@ app.put('/api/mail-lists/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, r
 }));
 
 app.delete('/api/mail-lists/:id', authenticate(['SUPER_ADMIN']), wrap(async (req, res) => {
+  await ensureMailListsSchema();
   const { rows } = await pool.query('DELETE FROM mail_lists WHERE id=$1 RETURNING name', [Number(req.params.id)]);
   if (!rows[0]) return res.status(404).json({ error: 'List not found' });
   await audit(req.user, 'MAIL_LIST_DELETED', rows[0].name);
@@ -837,6 +868,7 @@ app.get('/api/dashboard', authenticate(), wrap(async (req, res) => {
 }));
 
 app.get('/api/audit-logs', authenticate(['SUPER_ADMIN']), wrap(async (_req, res) => {
+  await ensureAuditSchema();
   res.json((await pool.query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 500')).rows);
 }));
 

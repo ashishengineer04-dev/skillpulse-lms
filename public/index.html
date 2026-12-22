@@ -2824,7 +2824,10 @@ app.listen(process.env.PORT || 3000);
       if (res.status === 204) return null;
       let data = null;
       try { data = await res.json(); } catch (e) {}
-      if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+      if (!res.ok) {
+        const message = (data && data.error) || `Request failed (${res.status})`;
+        throw new Error(res.status >= 500 ? `${message} (${path})` : message);
+      }
       return data;
     }
 

@@ -184,7 +184,7 @@ INSERT INTO users (employee_code, full_name, email, password_hash, role, departm
 VALUES 
   (
     'U001', 
-    'Admin', 
+    'SUPER_ADMIN',
     'admin@administrator.com', 
     crypt('Admin123123', gen_salt('bf', 10)), 
     'Admin', 

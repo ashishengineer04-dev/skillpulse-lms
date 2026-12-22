@@ -184,6 +184,7 @@ function authenticate(allowedRoles = ['SUPER_ADMIN', 'HOD']) {
     if (!token) return res.status(401).json({ error: 'Unauthorized' });
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      decoded.role = normalizeRole(decoded.role);
       if (!allowedRoles.includes(decoded.role)) {
         return res.status(403).json({ error: 'Forbidden: insufficient privileges' });
       }
@@ -205,7 +206,13 @@ async function loadProfile(userId) {
   const { rows } = await pool.query(
     `SELECT u.id, u.full_name AS name, u.role, u.department_id, d.name AS department, u.job_title
        FROM users u LEFT JOIN departments d ON d.id = u.department_id WHERE u.id = $1`, [userId]);
-  return rows[0] ?? null;
+  const profile = rows[0] ?? null;
+  if (profile) profile.role = normalizeRole(profile.role);
+  return profile;
+}
+
+function normalizeRole(role) {
+  return String(role).trim().toUpperCase() === 'ADMIN' ? 'SUPER_ADMIN' : role;
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
@@ -218,7 +225,7 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   if (!u || !(await bcrypt.compare(password, u.password_hash))) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
-  const payload = { id: u.id, name: u.full_name, role: u.role, department_id: u.department_id };
+  const payload = { id: u.id, name: u.full_name, role: normalizeRole(u.role), department_id: u.department_id };
   const token = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '8h' });
   await audit(payload, 'LOGIN', u.email);
   res.json({ token, user: await loadProfile(u.id) });
